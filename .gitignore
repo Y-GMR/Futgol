@@ -1,0 +1,61 @@
+## Backups & Temporary files
+backups/
+*.bak
+*.bak*
+
+## Release Artifacts
+release/
+*.zip
+
+## Visual Studio / .NET
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+
+## Logs & Simulation Dumps
+logs/
+screenshots/
+*.log
+*.jsonl
+batch_output.txt
+diag*.txt
+single_match_detail.txt
+screenshot*.png
+*.png
+!src/Futgol.Visualizer/assets/Ball *.png
+!src/Futgol.Visualizer/assets/Corner Flag.png
+!src/Futgol.Visualizer/assets/icon.png
+!docs/assets/*.png
+
+## Agent & Workspace Artifacts & Personal Notes & Excluded Tests
+.agents/
+.gemini/
+workspace/
+.clinerules
+AGENTS.md
+CONSTRAINTS.md
+ENDGOAL.md
+SPEC.md
+scripts/
+tests/
+docs/runbooks/
+ops/
+src/Futgol.Tests/
+
+## Python / Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+
+## OS Files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <Product>Futgol</Product>
+    <Authors>Y-GMR</Authors>
+    <Version>0.1.0</Version>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/Y-GMR/Futgol</RepositoryUrl>
+  </PropertyGroup>
+</Project>

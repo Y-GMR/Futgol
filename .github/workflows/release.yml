@@ -1,0 +1,71 @@
+name: Package Standalone Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Publish Standalone Windows x64 Bundle
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart('v')
+          $pubDir = "release/Futgol-Visualizer-win-x64"
+          $zipPath = "release/Futgol-Visualizer-win-x64.zip"
+
+          dotnet publish src/Futgol.Visualizer/Futgol.Visualizer.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -p:Version=$version `
+            -o $pubDir
+
+          New-Item -ItemType Directory -Force -Path "release" | Out-Null
+          Compress-Archive -Path "$pubDir/*" -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          "$hash  Futgol-Visualizer-win-x64.zip" | Out-File -FilePath "release/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Extract Release Notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart('v')
+          $isPrerelease = ($tag -match '-').ToString().ToLower()
+          "is_prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $content = Get-Content "CHANGELOG.md" -Raw
+          $pattern = "(?s)## \[$([regex]::Escape($version))\] - \d{4}-\d{2}-\d{2}\r?\n\r?\n(.*?)(?=\r?\n## \[|\r?\n---|\Z)"
+          if ($content -match $pattern) {
+            $matches[1].Trim() | Out-File -FilePath "release_notes.md" -Encoding utf8
+          } else {
+            "Release $tag" | Out-File -FilePath "release_notes.md" -Encoding utf8
+          }
+        id: meta
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release_notes.md
+          files: |
+            release/Futgol-Visualizer-win-x64.zip
+            release/SHA256SUMS.txt
+          draft: false
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}

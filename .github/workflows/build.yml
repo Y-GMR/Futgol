@@ -1,0 +1,29 @@
+name: Build & Test CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Restore Dependencies
+        run: dotnet restore Futgol.sln
+
+      - name: Build Solution (Release)
+        run: dotnet build Futgol.sln -c Release -warnaserror --no-restore
+
+      - name: Headless Match Smoke & Anomaly Audit
+        run: dotnet run --project src/Futgol.Headless/Futgol.Headless.csproj -c Release --no-build -- --audit-bad-plays --match

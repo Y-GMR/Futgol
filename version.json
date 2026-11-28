@@ -1,7 +1,7 @@
 {
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "releaseDate": "2026-11-28",
-  "changelog": "Initial public release of Futgol 50 Hz simulation engine, headless audit runner, and Raylib-cs 2D broadcast visualizer.",
+  "changelog": "Initial alpha release of Futgol 50 Hz simulation engine, headless audit runner, and Raylib-cs 2D visualizer with embedded white FG icon and CruyffSans typography.",
   "downloadUrl": "https://github.com/Y-GMR/Futgol/releases/latest/download/Futgol-Visualizer-win-x64.zip",
-  "sha256": "d8bac5d55e5ae62ffcac1465201346116c02c3b3953feaf7acd9d9984be33674"
+  "sha256": ""
 }

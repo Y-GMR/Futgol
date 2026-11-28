@@ -52,4 +52,4 @@ Futgol uses **Determinism-Aware Semantic Versioning** (`EPOCH.SIM.PATCH[-stage]`
 
 1. Update `<Version>` in [Directory.Build.props](Directory.Build.props), [version.json](version.json), and add the corresponding section in [CHANGELOG.md](CHANGELOG.md).
 2. Commit with `chore(release): bump version to v<version>` and push an annotated tag `v<version>` (`v*.*.*`).
-3. GitHub Actions ([release.yml](.github/workflows/release.yml)) automatically publishes `Futgol-Visualizer-win-x64.zip`, `SHA256SUMS.txt`, and marks tags containing `-` as GitHub Pre-releases.
+3. GitHub Actions ([release.yml](.github/workflows/release.yml)) automatically publishes `Futgol-Visualizer-win-x64.zip` and `SHA256SUMS.txt` as the Latest GitHub Release.

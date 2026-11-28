@@ -49,8 +49,6 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           $version = $tag.TrimStart('v')
-          $isPrerelease = ($tag -match '-').ToString().ToLower()
-          "is_prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           $content = Get-Content "CHANGELOG.md" -Raw
           $pattern = "(?s)## \[$([regex]::Escape($version))\] - \d{4}-\d{2}-\d{2}\r?\n\r?\n(.*?)(?=\r?\n## \[|\r?\n---|\Z)"
           if ($content -match $pattern) {
@@ -58,7 +56,6 @@ jobs:
           } else {
             "Release $tag" | Out-File -FilePath "release_notes.md" -Encoding utf8
           }
-        id: meta
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -68,4 +65,5 @@ jobs:
             release/Futgol-Visualizer-win-x64.zip
             release/SHA256SUMS.txt
           draft: false
-          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          prerelease: false
+          make_latest: true

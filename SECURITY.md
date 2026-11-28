@@ -8,7 +8,7 @@ Futgol is an offline 2D football simulation engine and desktop visualizer runnin
 | :--- | :--- |
 | Local File Output | `Futgol.Headless` writes diagnostic logs to a local `logs/` directory; `Futgol.Visualizer` writes PNG screenshots only when invoked with `--screenshot=<path>`. |
 | Windows GPU Preference | On Windows, `Futgol.Visualizer` writes its executable path under `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` (`GpuPreference=2`) so hybrid-GPU laptops prefer dedicated graphics acceleration. No elevated privileges or system-wide registry keys are used. |
-| Network Access | Neither the simulation engine nor the visualizer opens outbound network connections or collects telemetry. |
+| Network Access | `Futgol.Visualizer` checks `https://github.com/Y-GMR/Futgol/releases/latest/download/version.json` on startup for updates, validates downloaded zip packages against their manifest SHA256 before staging, and honors `--no-update` for strict offline use. `Futgol.Engine` and `Futgol.Headless` perform no network requests. |
 
 ## Reporting a Vulnerability
 

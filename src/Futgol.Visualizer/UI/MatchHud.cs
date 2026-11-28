@@ -62,11 +62,13 @@ namespace Futgol.Visualizer.UI
             float dt,
             Vector2 mousePos,
             bool mouseDown,
-            bool mouseReleased)
+            bool mouseReleased,
+            string? readyUpdateVersion = null)
         {
             bool togglePause = false;
             float? setSpeed = null;
             bool newMatch = false;
+            bool applyUpdate = false;
             bool toggleLanes = false;
             bool toggleOffside = false;
             bool toggleAnchors = false;
@@ -212,6 +214,17 @@ namespace Futgol.Visualizer.UI
                 newMatch = true;
             if (newHov) SetTooltip(newRect, "New match (F1)");
 
+            int rightToolbarLeftX = (int)newRect.X;
+            if (!string.IsNullOrEmpty(readyUpdateVersion))
+            {
+                const int updW = 60;
+                Rectangle updRect = new((int)newRect.X - 6 - updW, 11, updW, 30);
+                if (BroadcastTheme.DrawChipButton(updRect, "Update", true, BroadcastTheme.LiveStatus, mousePos, mouseDown, mouseReleased, out bool updHov, 12f))
+                    applyUpdate = true;
+                if (updHov) SetTooltip(updRect, $"Install update v{readyUpdateVersion}");
+                rightToolbarLeftX = (int)updRect.X;
+            }
+
             // 1c. Center Zone: Integrated Scorebug (clean inline team squares, full-perimeter 1px neutral border, zero thick left stripe)
             if (match.Stats.HomeGoals != _lastHomeGoals || match.Stats.AwayGoals != _lastAwayGoals)
             {
@@ -233,7 +246,7 @@ namespace Futgol.Visualizer.UI
 
             int bugW = 34 + homeNameW + homeRcReserve + scoreBoxW + awayRcReserve + awayNameW + 34;
             int minCenterGap = leftCursorX + 12;
-            int maxCenterEnd = (int)newRect.X - 12;
+            int maxCenterEnd = rightToolbarLeftX - 12;
             if (bugW > (maxCenterEnd - minCenterGap))
             {
                 homeDisplay = match.HomeTeam.ShortName;
@@ -444,6 +457,7 @@ namespace Futgol.Visualizer.UI
                 TogglePause = togglePause,
                 SetSimSpeed = setSpeed,
                 TriggerNewMatch = newMatch,
+                TriggerApplyUpdate = applyUpdate,
                 ToggleLanes = toggleLanes,
                 ToggleOffside = toggleOffside,
                 ToggleAnchors = toggleAnchors,

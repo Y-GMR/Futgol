@@ -14,6 +14,7 @@ namespace Futgol.Visualizer.UI
         public float? SetSimSpeed { get; init; }
         public bool SpeedTriggeredByKeyboard { get; init; }
         public bool TriggerNewMatch { get; init; }
+        public bool TriggerApplyUpdate { get; init; }
         public bool ToggleLanes { get; init; }
         public bool ToggleOffside { get; init; }
         public bool ToggleAnchors { get; init; }

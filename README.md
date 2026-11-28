@@ -20,7 +20,7 @@ Futgol is a deterministic 50 Hz 2D football match simulation engine and live vis
 Self-contained releases bundle the .NET 9 runtime and native Raylib libraries with zero external setup:
 
 1. Extract the release archive so `Futgol.Visualizer.exe` sits beside its `assets/` directory.
-2. Open `Futgol.Visualizer.exe` to launch the live match viewer.
+2. Open `Futgol.Visualizer.exe` to launch the live match viewer. On Windows, the viewer checks GitHub Releases on startup and prompts with a native dialog when a SHA256-verified update is ready (pass `--no-update` to disable).
 
 ### Build from Source
 

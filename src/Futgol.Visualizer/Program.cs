@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Futgol.Engine.AI;
 using Futgol.Engine.Core;
 using Futgol.Engine.Entities;
@@ -10,6 +11,7 @@ using Futgol.Engine.Logging;
 using Futgol.Engine.Math;
 using Futgol.Engine.Pitch;
 using Futgol.Engine.Tactics;
+using Futgol.Visualizer.Core;
 using Futgol.Visualizer.Rendering;
 using Futgol.Visualizer.UI;
 using Raylib_cs;
@@ -29,6 +31,56 @@ namespace Futgol.Visualizer
 
         [DllImport("user32.dll")]
         private static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
+        private static void StartBackgroundUpdateCheck(Action<string, string, string> onUpdateStaged)
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(2000);
+                try
+                {
+                    var (hasUpdate, manifest, _) = await UpdateManager.CheckForUpdatesAsync();
+                    if (hasUpdate && manifest != null && !string.IsNullOrWhiteSpace(manifest.DownloadUrl) && !string.IsNullOrWhiteSpace(manifest.Sha256))
+                    {
+                        string staged = await UpdateManager.DownloadAndStageUpdateAsync(manifest);
+                        onUpdateStaged(staged, manifest.Version, manifest.Changelog);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[AutoUpdate] {ex.Message}");
+                }
+            });
+        }
+
+        private static bool ConfirmAndApplyUpdate(IntPtr hwnd, string stagedDir, string version, string? changelog)
+        {
+            const uint MB_YESNO = 0x00000004u;
+            const uint MB_ICONINFORMATION = 0x00000040u;
+            const uint MB_SETFOREGROUND = 0x00010000u;
+            const int IDYES = 6;
+
+            string notes = string.IsNullOrWhiteSpace(changelog) ? "" : $"\n\n{changelog.Trim()}";
+            string body = $"Futgol v{version} has been downloaded and verified (current: v{UpdateManager.CurrentVersion}).{notes}\n\nRestart now to install the update?";
+            int choice = MessageBoxW(hwnd, body, "Futgol Update Ready", MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND);
+            if (choice != IDYES)
+                return false;
+
+            try
+            {
+                UpdateManager.ApplyUpdateAndRestart(stagedDir);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[AutoUpdate] Apply failed: {ex.Message}");
+                MessageBoxW(hwnd, $"Failed to apply update: {ex.Message}", "Futgol Update Error", 0x00000010u | MB_SETFOREGROUND);
+                return false;
+            }
+        }
 
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern int RegCreateKeyExW(
@@ -93,6 +145,7 @@ namespace Futgol.Visualizer
             int screenshotFrameCount = 0;
             bool screenshotWithLog = false;
             bool screenshotNoSelect = false;
+            bool disableAutoUpdate = false;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -101,6 +154,10 @@ namespace Futgol.Visualizer
                 {
                     RunHeadlessBenchmarkSuite(matchCount: 3);
                     return;
+                }
+                if (arg == "--no-update")
+                {
+                    disableAutoUpdate = true;
                 }
                 if (arg.StartsWith("--screenshot="))
                 {
@@ -196,14 +253,35 @@ namespace Futgol.Visualizer
                 Raylib.SetTargetFPS(60);
             }
 
+            IntPtr windowHandle = IntPtr.Zero;
             if (OperatingSystem.IsWindows())
             {
-                IntPtr hwnd = (IntPtr)Raylib.GetWindowHandle();
-                if (hwnd != IntPtr.Zero)
+                windowHandle = (IntPtr)Raylib.GetWindowHandle();
+                if (windowHandle != IntPtr.Zero)
                 {
-                    SetForegroundWindow(hwnd);
-                    BringWindowToTop(hwnd);
+                    SetForegroundWindow(windowHandle);
+                    BringWindowToTop(windowHandle);
                 }
+            }
+
+            object updateLock = new();
+            string? stagedUpdateDir = null;
+            string? stagedUpdateVersion = null;
+            string? stagedUpdateChangelog = null;
+            bool updatePromptPending = false;
+
+            if (!disableAutoUpdate && string.IsNullOrEmpty(screenshotPath) && OperatingSystem.IsWindows())
+            {
+                StartBackgroundUpdateCheck((staged, version, changelog) =>
+                {
+                    lock (updateLock)
+                    {
+                        stagedUpdateDir = staged;
+                        stagedUpdateVersion = version;
+                        stagedUpdateChangelog = changelog;
+                        updatePromptPending = true;
+                    }
+                });
             }
 
             var assetManager = new AssetManager();
@@ -462,6 +540,12 @@ namespace Futgol.Visualizer
                         }
                     }
 
+                    string? readyUpdVer;
+                    lock (updateLock)
+                    {
+                        readyUpdVer = stagedUpdateVersion;
+                    }
+
                     // Top Header & Bottom Dock (rendered last so tooltips float cleanly above drawers/pitch)
                     HudCommandResult hudCmd = matchHud.DrawHud(
                         match,
@@ -476,7 +560,8 @@ namespace Futgol.Visualizer
                         uiDt,
                         mousePos,
                         mouseDown,
-                        mouseReleased);
+                        mouseReleased,
+                        readyUpdVer);
 
                     if (hudCmd.TogglePause) isPaused = !isPaused;
                     if (hudCmd.SetSimSpeed.HasValue) { simSpeed = hudCmd.SetSimSpeed.Value; isPaused = false; }
@@ -491,6 +576,29 @@ namespace Futgol.Visualizer
                     if (hudCmd.ToggleActionLog) matchHud.ShowFullActionLog = !matchHud.ShowFullActionLog;
 
                     Raylib.EndDrawing();
+
+                    string? promptDir = null;
+                    string? promptVer = null;
+                    string? promptNotes = null;
+                    bool shouldShowPrompt = false;
+                    lock (updateLock)
+                    {
+                        if (stagedUpdateDir != null && stagedUpdateVersion != null && (updatePromptPending || hudCmd.TriggerApplyUpdate))
+                        {
+                            updatePromptPending = false;
+                            promptDir = stagedUpdateDir;
+                            promptVer = stagedUpdateVersion;
+                            promptNotes = stagedUpdateChangelog;
+                            shouldShowPrompt = true;
+                        }
+                    }
+                    if (shouldShowPrompt && promptDir != null && promptVer != null)
+                    {
+                        if (ConfirmAndApplyUpdate(windowHandle, promptDir, promptVer, promptNotes))
+                        {
+                            break;
+                        }
+                    }
 
                     if (!string.IsNullOrEmpty(screenshotPath))
                     {

@@ -247,31 +247,41 @@ namespace Futgol.Engine.Core
                     bool ballHeadingTowardGoalMouth = (Ball.Velocity.X * gkOwnSide > 1.8f) && MathF.Abs(Ball.Position.Y) <= 12.0f && distBallToGoal < 26.0f;
                     bool safeBallGoingOutGk = !ballHeadingTowardGoalMouth && InterceptionSolver.IsSafeToLetBallGoOut(Ball, team, oppTeam);
                     bool gkBeatsBoxAttacker = true;
-                    if (Ball.Owner == null && !ballHeadingTowardGoalMouth && distGkToBall > 1.8f && (canClaimEnemyOrStress || distGkToBall <= 5.0f))
+                    Vector2D gkClaimTarget = Ball.Position + Ball.Velocity * 0.16f;
+                    if (Ball.Owner == null && (canClaimEnemyOrStress || ballHeadingTowardGoalMouth || distGkToBall <= 5.0f))
                     {
-                        float gkEta = (Ball.Velocity.LengthSquared() > 1.0f
-                            && InterceptionSolver.TryFindInterception(player, Ball, out _, out float gkIntT, 2.5f))
-                            ? gkIntT
-                            : (distGkToBall / MathF.Max(4.5f, player.Attributes.GetMaxSprintSpeed()));
-                        Vector2D checkPoint = (Ball.TargetPosition != Vector2D.Zero && Ball.IntendedReceiver != null && Ball.IntendedReceiver.TeamId != player.TeamId)
-                            ? Ball.TargetPosition
-                            : Ball.Position;
-                        for (int o = 0; o < oppTeam.Players.Count; o++)
+                        float gkEta;
+                        if (Ball.Velocity.LengthSquared() > 1.0f && InterceptionSolver.TryFindInterception(player, Ball, out Vector2D gkIntPos, out float gkIntT, 2.8f))
                         {
-                            var opp = oppTeam.Players[o];
-                            if (opp.IsUnavailable || opp.Role == PlayerRole.GK) continue;
-                            float dOpp = opp.Position.DistanceTo(checkPoint);
-                            if (dOpp > 20.0f) continue;
-                            float oppEta = 0.12f + PlayerAttributes.ComputeMorinArrivalTime(
-                                (dOpp > 0.05f ? opp.Velocity.Dot((checkPoint - opp.Position) / dOpp) : 0f),
-                                opp.Attributes.GetMaxSprintSpeed(),
-                                opp.Attributes.GetMaxAcceleration(),
-                                opp.Attributes.GetMaxDeceleration(),
-                                MathF.Max(0f, dOpp - Ball.PhysicalContactRadius));
-                            if (oppEta <= gkEta + 0.20f)
+                            gkClaimTarget = gkIntPos;
+                            gkEta = gkIntT;
+                        }
+                        else
+                        {
+                            gkClaimTarget = Ball.Position + Ball.Velocity * 0.14f;
+                            gkEta = distGkToBall / MathF.Max(4.5f, player.Attributes.GetMaxSprintSpeed());
+                        }
+
+                        if (!ballHeadingTowardGoalMouth && distGkToBall > 1.8f)
+                        {
+                            Vector2D checkPoint = gkClaimTarget;
+                            for (int o = 0; o < oppTeam.Players.Count; o++)
                             {
-                                gkBeatsBoxAttacker = false;
-                                break;
+                                var opp = oppTeam.Players[o];
+                                if (opp.IsUnavailable || opp.Role == PlayerRole.GK) continue;
+                                float dOpp = opp.Position.DistanceTo(checkPoint);
+                                if (dOpp > 20.0f) continue;
+                                float oppEta = 0.12f + PlayerAttributes.ComputeMorinArrivalTime(
+                                    (dOpp > 0.05f ? opp.Velocity.Dot((checkPoint - opp.Position) / dOpp) : 0f),
+                                    opp.Attributes.GetMaxSprintSpeed(),
+                                    opp.Attributes.GetMaxAcceleration(),
+                                    opp.Attributes.GetMaxDeceleration(),
+                                    MathF.Max(0f, dOpp - Ball.PhysicalContactRadius));
+                                if (oppEta <= gkEta + 0.16f)
+                                {
+                                    gkBeatsBoxAttacker = false;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -285,8 +295,7 @@ namespace Futgol.Engine.Core
                     if (gkCanChaseLoose)
                     {
                         gkClaimingBoxBall = true;
-                        desiredPos = Ball.Position + Ball.Velocity * 0.18f;
-                        desiredPos = PitchDimensions.ClampToPitch(desiredPos, 1.0f);
+                        desiredPos = PitchDimensions.ClampToPitch(gkClaimTarget, 1.0f);
                         player.State = PlayerState.ChasingBall;
                         player.DribblePace = DribblePaceState.SprintBurst;
                         player.IsMicroShuffling = false;
@@ -309,8 +318,10 @@ namespace Futgol.Engine.Core
                     if (player.IsSprintLatched && Ball.IsThroughBall && Ball.IntendedReceiver == player)
                     {
                         player.TargetPosition = player.SprintLatchTarget;
-                        desiredPos = player.SprintLatchTarget;
-                        player.DesiredFacing = (player.SprintLatchTarget - player.Position).Normalized();
+                        Vector2D lookPos = (desiredPos != Vector2D.Zero && Ball.Velocity.LengthSquared() > 0.25f)
+                            ? desiredPos
+                            : player.SprintLatchTarget;
+                        player.DesiredFacing = (lookPos - player.Position).Normalized();
                     }
                     else
                     {
@@ -827,8 +838,9 @@ namespace Futgol.Engine.Core
                             player.IsMicroShuffling = false;
                             float sprintSpeed = player.Attributes.GetMaxSprintSpeed();
 
-                            Vector2D targetPos = (player.IsSprintLatched && Ball.IsThroughBall && Ball.ThroughBallTargetSpace != Vector2D.Zero)
-                                ? player.SprintLatchTarget : desiredPos;
+                            Vector2D targetPos = (desiredPos != Vector2D.Zero)
+                                ? desiredPos
+                                : player.SprintLatchTarget;
 
                             float distToDesired = player.Position.DistanceTo(targetPos);
                             float distToBall = player.Position.DistanceTo(Ball.Position);
@@ -1069,12 +1081,12 @@ namespace Futgol.Engine.Core
                                     float defPace = (distToTarget > 8.0f) ? 0.63f : 0.56f;
                                     float attPace = (distToTarget > 10.0f) ? 0.62f : 0.54f;
                                     float runSpeed = maxSprint * (isDefendingPhase ? defPace : attPace) * fatigueConserve * injuryConserve;
-                                    steeringForce += Steering.Seek(player, desiredPos, runSpeed) * (isDefendingPhase ? 2.8f : 2.5f);
+                                    steeringForce += Steering.Arrive(player, desiredPos, runSpeed, slowingRadius: 2.2f);
                                 }
                                 else
                                 {
                                     float arriveSpeed = MathUtils.Clamp(activeWalkSpeed + (distToTarget / 2.2f) * 1.2f, activeWalkSpeed, maxSprint * 0.62f);
-                                    steeringForce += Steering.Arrive(player, desiredPos, arriveSpeed, slowingRadius: 1.1f);
+                                    steeringForce += Steering.Arrive(player, desiredPos, arriveSpeed, slowingRadius: 1.4f);
                                 }
                             }
                             else
@@ -1083,16 +1095,16 @@ namespace Futgol.Engine.Core
                                 if (distToTarget > 7.0f)
                                 {
                                     float desiredSpeed = player.Attributes.GetMaxSprintSpeed() * 0.48f;
-                                    steeringForce += Steering.Seek(player, desiredPos, desiredSpeed) * 2.5f;
+                                    steeringForce += Steering.Arrive(player, desiredPos, desiredSpeed, slowingRadius: 2.0f);
                                 }
                                 else if (distToTarget > 1.5f)
                                 {
                                     float desiredSpeed = MathUtils.Clamp(activeWalkSpeed + (distToTarget / 7.0f) * 0.55f, activeWalkSpeed, 2.15f);
-                                    steeringForce += Steering.Arrive(player, desiredPos, desiredSpeed, slowingRadius: 1.0f);
+                                    steeringForce += Steering.Arrive(player, desiredPos, desiredSpeed, slowingRadius: 2.0f);
                                 }
                                 else
                                 {
-                                    steeringForce += Steering.Arrive(player, desiredPos, activeWalkSpeed, slowingRadius: 0.6f);
+                                    steeringForce += Steering.Arrive(player, desiredPos, activeWalkSpeed, slowingRadius: 0.8f);
                                 }
                             }
                         }
@@ -1412,7 +1424,19 @@ namespace Futgol.Engine.Core
                 crosser, oppTeam, idealCrossDir, decision.Power, crosser.Attributes.Crossing,
                 settledHoldTime, baseFloorRad: 0.008f, skillSpreadRad: 0.036f, spin: decision.Spin);
             Vector2D crossDir = ApplyKickScatter(idealCrossDir, crossErrRad, out _);
-            Ball.Kick(crossDir, decision.Power, decision.Height, crosser, spin: decision.Spin);
+            float crossPitchSpin = decision.CrossType switch
+            {
+                CrossTypology.LoftedFarPost => 1.5f,
+                CrossTypology.WhippedCurving => -1.2f,
+                _ => 0f
+            };
+            KickType crossKickType = decision.CrossType switch
+            {
+                CrossTypology.LoftedFarPost => KickType.Loft,
+                CrossTypology.WhippedCurving => KickType.Curve,
+                _ => KickType.Ground
+            };
+            Ball.Kick(crossDir, decision.Power, decision.Height, crosser, spin: decision.Spin, pitchSpin: crossPitchSpin, kickType: crossKickType);
             Ball.IsDeliberateFootPass = true;
             TriggerTransitionVisualBreakout(crosser.TeamId, crosser.Position);
 
@@ -1456,10 +1480,13 @@ namespace Futgol.Engine.Core
                 {
                     decision.TargetPlayer.IsSprintLatched = true;
                     decision.TargetPlayer.SprintLatchTarget = decision.TargetPosition;
+                    decision.TargetPlayer.State = PlayerState.ChasingBall;
+                    decision.TargetPlayer.DribblePace = DribblePaceState.SprintBurst;
+                    decision.TargetPlayer.IsMicroShuffling = false;
                     float rDist = decision.TargetPlayer.Position.DistanceTo(decision.TargetPosition);
                     float rSpeed = MathF.Max(6.0f, decision.TargetPlayer.Attributes.GetMaxSprintSpeed());
                     float tRunner = (rDist / rSpeed) + 0.12f;
-                    decision.TargetPlayer.SprintLatchTimer = tRunner + 0.35f;
+                    decision.TargetPlayer.SprintLatchTimer = MathF.Max(2.2f, tRunner + 1.15f);
                 }
             }
             else

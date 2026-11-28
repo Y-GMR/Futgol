@@ -371,9 +371,10 @@ namespace Futgol.Engine.Core
             // Ball is at the restart spot; taker walked naturally to spot
             Ball.Reset(_restartPos);
 
-            // Find best advanced passing option among teammates with an unobstructed lane
+            // Find best passing option via normalized Risk vs Reward EV (supports safe short resets & medium/long forward restarts)
             Player? bestTarget = null;
-            float bestScore = -1f;
+            float bestEv = -1f;
+            bool chosenIsShort = false;
 
             for (int t = 0; t < awardTeam.Players.Count; t++)
             {
@@ -383,41 +384,47 @@ namespace Futgol.Engine.Core
                 float dist = _restartPos.DistanceTo(tm.Position);
                 float forwardX = (tm.Position.X - _restartPos.X) * awardTeam.AttackDirection;
 
-                // Target players positioned upfield (4m to 48m away) who are strictly ONSIDE
-                if (forwardX > 4.0f && dist < 48.0f)
+                if (dist >= 4.0f && dist <= 48.0f && forwardX >= -8.0f)
                 {
                     if (OffsideChecker.CheckPassInstant(taker, tm, oppTeam, _restartPos, awardTeam).IsPlayerOffside(tm))
                     {
                         continue;
                     }
-                    // Check lane clearance against all opponents
                     bool laneClear = true;
-                    float minOppDistToLaneSq = 999f;
                     for (int o = 0; o < oppTeam.Players.Count; o++)
                     {
-                        float dSq = MathUtils.DistanceSquaredPointToSegment(oppTeam.Players[o].Position, _restartPos, tm.Position, out _);
-                        if (dSq < minOppDistToLaneSq) minOppDistToLaneSq = dSq;
-                        if (dSq < 5.76f) // 2.4m corridor
+                        if (oppTeam.Players[o].IsUnavailable) continue;
+                        if (MathUtils.DistanceSquaredPointToSegment(oppTeam.Players[o].Position, _restartPos, tm.Position, out _) < 5.76f)
                         {
                             laneClear = false;
+                            break;
                         }
                     }
 
-                    if (!laneClear && dist < 20.0f) continue; // Exclude blocked ground passes
+                    if (!laneClear && dist < 18.0f) continue;
 
                     float markerDist = 999f;
                     for (int o = 0; o < oppTeam.Players.Count; o++)
                     {
+                        if (oppTeam.Players[o].IsUnavailable) continue;
                         float md = oppTeam.Players[o].Position.DistanceTo(tm.Position);
                         if (md < markerDist) markerDist = md;
                     }
+                    if (markerDist < 2.8f) continue;
 
-                    float score = forwardX * 1.8f + markerDist * 6.0f - dist * 0.4f + MathF.Sqrt(minOppDistToLaneSq) * 4.0f;
-                    if (tm.Role == PlayerRole.CM || tm.Role == PlayerRole.DM) score += 25f;
-                    if (score > bestScore)
+                    bool isShortOption = dist <= 20.0f && laneClear;
+                    float retentionProb = isShortOption
+                        ? MathUtils.Clamp(0.76f + (markerDist - 2.8f) * 0.03f, 0.76f, 0.94f)
+                        : MathUtils.Clamp(0.42f + (markerDist - 2.8f) * 0.03f + (laneClear ? 0.14f : 0f), 0.42f, 0.76f);
+                    float territoryValue = MathUtils.Clamp(0.42f + (forwardX + 8.0f) / 56.0f * 0.56f, 0.38f, 0.98f);
+                    float roleBonus = (tm.Role == PlayerRole.CM || tm.Role == PlayerRole.DM) ? 1.08f : 1.0f;
+                    float ev = retentionProb * (0.55f + 0.45f * territoryValue) * roleBonus;
+
+                    if (ev > bestEv)
                     {
-                        bestScore = score;
+                        bestEv = ev;
                         bestTarget = tm;
+                        chosenIsShort = isShortOption;
                     }
                 }
             }
@@ -444,8 +451,10 @@ namespace Futgol.Engine.Core
             {
                 Vector2D kickDir = (bestTarget.Position - _restartPos).Normalized();
                 float dist = _restartPos.DistanceTo(bestTarget.Position);
-                float kickSpeed = MathF.Max(12.5f, MathF.Min(24.0f, dist * 1.10f + 5.0f));
-                float kickHeight = (dist > 20.0f) ? 2.2f : 0.0f;
+                float kickSpeed = chosenIsShort
+                    ? MathUtils.Clamp(dist * 0.85f + 4.8f, 10.5f, 17.5f)
+                    : MathF.Max(13.5f, MathF.Min(24.0f, dist * 1.05f + 5.0f));
+                float kickHeight = (dist > 22.0f || !chosenIsShort && dist > 18.0f) ? 2.4f : 0.0f;
 
                 if (taker.TeamId == 0) Stats.HomePassesAttempted++;
                 else Stats.AwayPassesAttempted++;
@@ -539,9 +548,10 @@ namespace Futgol.Engine.Core
                 return;
             }
 
-            // 2. Cross into Box or Forward Distribution Pass to Unmarked Teammate
+            // 2. Short Build-Up vs Cross into Box vs Forward Long Pass on Unified Risk-Reward EV Scale
             Player? bestTarget = null;
-            float bestScore = -1f;
+            float bestEv = -1f;
+            bool chosenIsShort = false;
 
             for (int t = 0; t < awardTeam.Players.Count; t++)
             {
@@ -551,45 +561,52 @@ namespace Futgol.Engine.Core
                 float dist = _restartPos.DistanceTo(tm.Position);
                 float forwardX = (tm.Position.X - _restartPos.X) * awardTeam.AttackDirection;
 
-                if (dist > 3.5f && dist < 34.0f && forwardX > -15.0f)
+                if (dist > 3.5f && dist < 36.0f && forwardX > -15.0f)
                 {
                     if (OffsideChecker.CheckPassInstant(taker, tm, oppTeam, _restartPos, awardTeam).IsPlayerOffside(tm))
                     {
                         continue; // Never restart a free kick straight into an offside trap
                     }
-                    // Check lane clearance against all opponents so ground free kicks are never kicked into a wall/defender
                     bool groundLaneClear = true;
-                    float minOppDistToLaneSq = 999f;
                     for (int o = 0; o < oppTeam.Players.Count; o++)
                     {
-                        float dSq = MathUtils.DistanceSquaredPointToSegment(oppTeam.Players[o].Position, _restartPos, tm.Position, out _);
-                        if (dSq < minOppDistToLaneSq) minOppDistToLaneSq = dSq;
-                        if (dSq < 4.84f) // 2.2m clearance corridor
+                        if (oppTeam.Players[o].IsUnavailable) continue;
+                        if (MathUtils.DistanceSquaredPointToSegment(oppTeam.Players[o].Position, _restartPos, tm.Position, out _) < 4.84f)
                         {
                             groundLaneClear = false;
+                            break;
                         }
                     }
 
-                    bool isLoftedTarget = (dist > 20.0f) || (distToGoal < 34.0f && tm.Position.DistanceTo(oppGoal) < 18.0f);
+                    bool isAttackingBoxTarget = distToGoal < 28.0f && tm.Position.DistanceTo(oppGoal) < 18.0f;
+                    bool isLoftedTarget = (dist > 22.0f) || isAttackingBoxTarget;
                     if (!groundLaneClear && !isLoftedTarget) continue; // Reject blocked short ground pass
 
                     float markerDist = 999f;
                     for (int o = 0; o < oppTeam.Players.Count; o++)
                     {
+                        if (oppTeam.Players[o].IsUnavailable) continue;
                         float md = oppTeam.Players[o].Position.DistanceTo(tm.Position);
                         if (md < markerDist) markerDist = md;
                     }
 
-                    bool isAttackingBoxTarget = distToGoal < 26.0f && tm.Position.DistanceTo(oppGoal) < 18.0f;
-                    if (markerDist < (isAttackingBoxTarget ? 2.2f : 3.4f)) continue; // Avoid restarting directly into tightly marked receivers
+                    if (markerDist < (isAttackingBoxTarget ? 2.2f : 3.2f)) continue;
 
-                    float score = markerDist * 5.0f + forwardX * 1.1f - dist * 0.35f + MathF.Sqrt(minOppDistToLaneSq) * 4.5f;
-                    if (groundLaneClear && markerDist >= 4.2f) score += 20f;
-                    if (isAttackingBoxTarget) score += 18f; // Target inside box only if unmarked enough to win header
-                    if (score > bestScore)
+                    bool isShortBuildUp = dist <= 22.0f && groundLaneClear && !isAttackingBoxTarget;
+                    float retentionProb = isShortBuildUp
+                        ? MathUtils.Clamp(0.76f + (markerDist - 3.2f) * 0.03f, 0.76f, 0.94f)
+                        : (isAttackingBoxTarget
+                            ? MathUtils.Clamp(0.40f + (markerDist - 2.2f) * 0.035f, 0.40f, 0.66f)
+                            : MathUtils.Clamp(0.42f + (markerDist - 3.2f) * 0.03f + (groundLaneClear ? 0.14f : 0f), 0.42f, 0.76f));
+                    float territoryValue = isAttackingBoxTarget
+                        ? 0.98f
+                        : MathUtils.Clamp(0.40f + (forwardX + 15.0f) / 48.0f * 0.52f, 0.36f, 0.92f);
+                    float ev = retentionProb * (0.55f + 0.45f * territoryValue);
+                    if (ev > bestEv)
                     {
-                        bestScore = score;
+                        bestEv = ev;
                         bestTarget = tm;
+                        chosenIsShort = isShortBuildUp;
                     }
                 }
             }
@@ -626,9 +643,11 @@ namespace Futgol.Engine.Core
 
                 Vector2D kickDir = (targetLead - _restartPos).Normalized();
                 float dist = _restartPos.DistanceTo(targetLead);
-                float kickSpeed = MathF.Max(15.0f, MathF.Min(26.0f, dist * 1.08f + 6.0f));
-                float flightTime = dist / kickSpeed;
-                float kickHeight = (dist > 19.0f || isBoxCross)
+                float kickSpeed = chosenIsShort
+                    ? MathUtils.Clamp(dist * 0.85f + 5.0f, 10.5f, 18.5f)
+                    : MathF.Max(15.0f, MathF.Min(26.0f, dist * 1.08f + 6.0f));
+                float flightTime = dist / MathF.Max(10.0f, kickSpeed);
+                float kickHeight = (!chosenIsShort && (dist > 21.0f || isBoxCross))
                     ? MathUtils.Clamp(0.5f * Ball.Gravity * flightTime * 0.72f, 3.4f, 6.2f)
                     : 0.0f;
 
@@ -844,12 +863,41 @@ namespace Futgol.Engine.Core
             Ball.Reset(_restartPos);
 
             Vector2D oppGoal = (awardTeam.AttackDirection > 0) ? PitchDimensions.AwayGoalCenter : PitchDimensions.HomeGoalCenter;
-            float cornerSign = (Rng.NextDouble() < 0.5) ? 1.0f : -1.0f;
-            float targetY = cornerSign * (2.5f + (float)Rng.NextDouble() * 0.7f);
+
+            // Kicker chooses Left (45%), Right (45%), or Center/Panenka (10%)
+            double zoneRoll = Rng.NextDouble();
+            int shotZone; // -1 = Left (-Y), 0 = Center, +1 = Right (+Y)
+            if (zoneRoll < 0.45) shotZone = -1;
+            else if (zoneRoll < 0.90) shotZone = 1;
+            else shotZone = 0;
+
+            float penSkill = MathUtils.Clamp((taker.Attributes.Penalties * 0.55f + taker.Attributes.Composure * 0.25f + taker.Attributes.Finishing * 0.20f) / 99f, 0f, 1f);
+            float missChance = MathUtils.Clamp(0.08f - penSkill * 0.05f, 0.02f, 0.08f);
+            bool deliberateWideMiss = Rng.NextDouble() < missChance;
+
+            float targetY;
+            float kickSpeed;
+            float kickHeight;
+            if (shotZone == 0)
+            {
+                targetY = (float)(Rng.NextDouble() * 0.90 - 0.45);
+                kickSpeed = 20.5f + penSkill * 3.5f; // Placed central/Panenka chip
+                kickHeight = 1.15f + (float)Rng.NextDouble() * 0.55f;
+            }
+            else
+            {
+                float cornerOffset = 2.75f + (float)Rng.NextDouble() * 0.65f;
+                if (deliberateWideMiss)
+                {
+                    cornerOffset = PitchDimensions.GoalHalfWidth + 0.35f + (float)Rng.NextDouble() * 0.65f;
+                }
+                targetY = shotZone * cornerOffset;
+                kickSpeed = 26.5f + (taker.Attributes.ShotPower / 99f) * 4.5f;
+                kickHeight = 0.50f + (float)Rng.NextDouble() * 0.95f;
+            }
+
             Vector2D shotTarget = new Vector2D(oppGoal.X, targetY);
             Vector2D kickDir = (shotTarget - _restartPos).Normalized();
-            float kickSpeed = 25.5f + (taker.Attributes.ShotPower / 99f) * 3.5f;
-            float kickHeight = 0.6f + (float)Rng.NextDouble() * 0.8f;
 
             if (awardTeam.TeamId == 0)
             {
@@ -868,13 +916,55 @@ namespace Futgol.Engine.Core
             taker.Facing = kickDir;
             taker.Velocity = Vector2D.Zero;
 
+            // Goalkeeper anticipatory guess (PMC6162804 / PMC7985061: 11m flight ~365-500ms < 700-900ms visual react+dive)
+            Player? defGk = oppTeam.Goalkeeper;
+            string gkGuessStr = string.Empty;
+            if (defGk != null)
+            {
+                float cueReadEdge = ((defGk.Attributes.Anticipation + defGk.Attributes.GkReflexes) - (taker.Attributes.Penalties + taker.Attributes.Composure)) * 0.0012f;
+                float correctReadProb = MathUtils.Clamp(0.46f + cueReadEdge, 0.35f, 0.56f);
+                int gkGuessZone;
+                if (Rng.NextDouble() < correctReadProb)
+                {
+                    gkGuessZone = shotZone;
+                }
+                else
+                {
+                    if (shotZone == 0)
+                    {
+                        gkGuessZone = (Rng.NextDouble() < 0.5) ? -1 : 1;
+                    }
+                    else
+                    {
+                        // Strongly prefer diving to opposite corner rather than standing center on a wrong guess
+                        gkGuessZone = (Rng.NextDouble() < 0.88) ? -shotZone : 0;
+                    }
+                }
+
+                bool stayCenter = (gkGuessZone == 0);
+                float guessY = gkGuessZone * (2.85f + (float)Rng.NextDouble() * 0.45f);
+                Vector2D guessPoint = new Vector2D(oppGoal.X - awardTeam.AttackDirection * 0.45f, guessY);
+                float maxDiveSpd = Futgol.Engine.Entities.Goalkeeper.ScriptedPhysicsGoalkeeper.ComputeMaxDiveSpeed(defGk);
+                Futgol.Engine.Entities.Goalkeeper.ScriptedPhysicsGoalkeeper.Instance.CommitPenaltyGuess(
+                    defGk,
+                    guessPoint,
+                    maxDiveSpd,
+                    stayCenter,
+                    penaltyTaker: taker,
+                    ball: Ball);
+
+                string guessLabel = gkGuessZone == 0 ? "stays center" : (gkGuessZone > 0 ? "dives right" : "dives left");
+                gkGuessStr = (gkGuessZone == shotZone) ? $" [GK guessed right: {guessLabel}]" : $" [GK guessed wrong: {guessLabel}]";
+            }
+
+            string shotZoneStr = shotZone == 0 ? "down the middle" : (shotZone > 0 ? "towards right corner" : "towards left corner");
             Log.Add(new MatchEvent(Clock.ElapsedSeconds, MatchEventType.ShotOnTarget, taker.TeamId,
-                $"PENALTY KICK! #{taker.Number} {taker.Name} ({taker.Position.X:F1}m, {taker.Position.Y:F1}m) strikes penalty kick towards the {(cornerSign > 0 ? "left" : "right")} corner (xG: 0.78)!",
+                $"PENALTY KICK! #{taker.Number} {taker.Name} ({taker.Position.X:F1}m, {taker.Position.Y:F1}m) strikes penalty {shotZoneStr} (xG: 0.78)!{gkGuessStr}",
                 _restartPos, taker, null));
             if (Logger.EnableActionLogging)
             {
                 Logger.LogAction(CurrentTick, Clock.ElapsedSeconds, taker, "PENALTY_KICK", shotTarget,
-                    $"Penalty kick strike from ({_restartPos.X:F1}m, {_restartPos.Y:F1}m) towards ({shotTarget.X:F1}m, {shotTarget.Y:F1}m)");
+                    $"Penalty kick strike from ({_restartPos.X:F1}m, {_restartPos.Y:F1}m) towards ({shotTarget.X:F1}m, {shotTarget.Y:F1}m){gkGuessStr}");
             }
         }
 
@@ -887,13 +977,27 @@ namespace Futgol.Engine.Core
             Ball.Reset(_restartPos);
             _consecutiveAerialHeaders = 0;
 
-            Player? bestShortTarget = null;
-            float bestShortScore = -1f;
-            Player? bestLongTarget = null;
-            float bestLongScore = -1f;
-
             bool prefersShortPlay = awardTeam.Tactics.Style == TacticalStyle.TikiTaka || awardTeam.Tactics.Style == TacticalStyle.JogoBonito;
             bool prefersLongDirect = awardTeam.Tactics.Style == TacticalStyle.KickAndRush || awardTeam.Tactics.Style == TacticalStyle.DirectCounter;
+
+            Player? chosenTarget = null;
+            bool chosenIsShort = false;
+            float bestEv = -1f;
+
+            float ownGoalX = awardTeam.AttackDirection > 0 ? -PitchDimensions.HalfLength : PitchDimensions.HalfLength;
+            int highPressers = 0;
+            float nearestOppToOwnGoal = 999f;
+            for (int o = 0; o < oppTeam.Players.Count; o++)
+            {
+                var opp = oppTeam.Players[o];
+                if (opp.IsUnavailable || opp.Role == PlayerRole.GK) continue;
+                float distToOwnGoalX = MathF.Abs(opp.Position.X - ownGoalX);
+                if (distToOwnGoalX <= 34.0f) highPressers++;
+                if (distToOwnGoalX < nearestOppToOwnGoal) nearestOppToOwnGoal = distToOwnGoalX;
+            }
+            float pressRiskPenalty = (highPressers >= 2 || nearestOppToOwnGoal < 30.0f)
+                ? MathUtils.Clamp(1.0f - (highPressers * 0.14f) - MathF.Max(0f, 32.0f - nearestOppToOwnGoal) * 0.015f, 0.30f, 0.68f)
+                : 1.0f;
 
             for (int t = 0; t < awardTeam.Players.Count; t++)
             {
@@ -901,63 +1005,76 @@ namespace Futgol.Engine.Core
                 if (tm == taker || tm.Role == PlayerRole.GK || tm.IsUnavailable) continue;
 
                 float dist = _restartPos.DistanceTo(tm.Position);
+                if (dist < 4.5f || dist >= 80.0f) continue;
+
                 float markerDist = 999f;
                 for (int o = 0; o < oppTeam.Players.Count; o++)
                 {
+                    if (oppTeam.Players[o].IsUnavailable) continue;
                     float md = oppTeam.Players[o].Position.DistanceTo(tm.Position);
                     if (md < markerDist) markerDist = md;
                 }
 
-                if (dist <= 29.0f && markerDist > 6.0f)
+                bool laneClear = true;
+                for (int o = 0; o < oppTeam.Players.Count; o++)
                 {
-                    bool laneClear = true;
-                    for (int o = 0; o < oppTeam.Players.Count; o++)
+                    if (oppTeam.Players[o].IsUnavailable) continue;
+                    if (MathUtils.DistanceSquaredPointToSegment(oppTeam.Players[o].Position, _restartPos, tm.Position, out _) < 6.25f)
                     {
-                        if (MathUtils.DistanceSquaredPointToSegment(oppTeam.Players[o].Position, _restartPos, tm.Position, out _) < 6.25f)
-                        {
-                            laneClear = false;
-                            break;
-                        }
-                    }
-                    if (laneClear)
-                    {
-                        float shortScore = markerDist * 5.2f - dist * 0.35f + (prefersShortPlay ? 22f : 0f);
-                        if (tm.Role == PlayerRole.CB || tm.Role == PlayerRole.LB || tm.Role == PlayerRole.RB) shortScore += 8f;
-                        if (shortScore > bestShortScore)
-                        {
-                            bestShortScore = shortScore;
-                            bestShortTarget = tm;
-                        }
+                        laneClear = false;
+                        break;
                     }
                 }
-                else if (dist > 29.0f && dist < 80.0f && markerDist > 3.8f)
+
+                // Short build-up option: high retention probability, modest territorial reward, penalized under high press
+                if (dist <= 30.0f && laneClear && markerDist >= 4.2f)
                 {
-                    float longScore = markerDist * 4.5f + (tm.Attributes.Heading + tm.Attributes.Strength) * 0.25f + (prefersLongDirect ? 28f : 0f);
-                    if ((tm.Role == PlayerRole.ST || tm.Role == PlayerRole.CAM || tm.Role == PlayerRole.CM) && MathF.Abs(tm.Position.Y) <= 16.0f) longScore += 18f;
-                    if (tm.Role == PlayerRole.ST || tm.Role == PlayerRole.LW || tm.Role == PlayerRole.RW) longScore += 10f;
-                    if (MathF.Abs(tm.Position.Y) > 18.0f) longScore -= 28f; // Avoid long diagonals drifting over touchline for throw-ins
-                    if (longScore > bestLongScore)
+                    float retentionProb = MathUtils.Clamp(0.76f + (markerDist - 4.2f) * 0.028f + (taker.Attributes.ShortPassing / 99f) * 0.06f, 0.76f, 0.94f);
+                    float territoryValue = MathUtils.Clamp(0.36f + (dist / 30.0f) * 0.18f, 0.36f, 0.54f);
+                    float roleBonus = (tm.Role == PlayerRole.CB || tm.Role == PlayerRole.LB || tm.Role == PlayerRole.RB || tm.Role == PlayerRole.DM) ? 1.08f : 1.0f;
+                    float styleMod = prefersShortPlay ? 1.18f : (prefersLongDirect ? 0.84f : 1.0f);
+                    float jitter = 1.0f + ((float)Rng.NextDouble() * 0.08f - 0.04f);
+                    float ev = retentionProb * (0.55f + 0.45f * territoryValue) * roleBonus * styleMod * pressRiskPenalty * jitter;
+
+                    if (ev > bestEv)
                     {
-                        bestLongScore = longScore;
-                        bestLongTarget = tm;
+                        bestEv = ev;
+                        chosenTarget = tm;
+                        chosenIsShort = true;
+                    }
+                }
+
+                // Long distribution option: higher risk of duel/turnover, higher territorial reward
+                if (dist > 29.0f && markerDist >= 3.2f)
+                {
+                    float aerialEdge = MathUtils.Clamp((tm.Attributes.Heading + tm.Attributes.Strength + tm.Attributes.Jumping) / 297f, 0f, 1f);
+                    float retentionProb = MathUtils.Clamp(0.46f + (markerDist - 3.2f) * 0.032f + aerialEdge * 0.16f, 0.46f, 0.74f);
+                    if (MathF.Abs(tm.Position.Y) > 18.5f) retentionProb *= 0.72f;
+                    float territoryValue = MathUtils.Clamp(0.76f + ((dist - 29.0f) / 50.0f) * 0.24f, 0.76f, 1.0f);
+                    float roleBonus = ((tm.Role == PlayerRole.ST || tm.Role == PlayerRole.CAM || tm.Role == PlayerRole.CM) && MathF.Abs(tm.Position.Y) <= 16.0f)
+                        ? 1.12f
+                        : ((tm.Role == PlayerRole.LW || tm.Role == PlayerRole.RW) ? 1.05f : 0.95f);
+                    float styleMod = prefersLongDirect ? 1.24f : (prefersShortPlay ? 0.82f : 1.0f);
+                    float jitter = 1.0f + ((float)Rng.NextDouble() * 0.10f - 0.05f);
+                    float ev = retentionProb * (0.45f + 0.55f * territoryValue) * roleBonus * styleMod * jitter;
+
+                    if (ev > bestEv)
+                    {
+                        bestEv = ev;
+                        chosenTarget = tm;
+                        chosenIsShort = false;
                     }
                 }
             }
 
-            Player? chosenTarget = null;
-            if (bestShortTarget != null && bestLongTarget != null)
+            if (chosenTarget == null)
             {
-                chosenTarget = (bestLongScore > bestShortScore + 6f || (prefersLongDirect && bestLongScore >= bestShortScore - 8f))
-                    ? bestLongTarget
-                    : bestShortTarget;
-            }
-            else
-            {
-                chosenTarget = bestShortTarget ?? bestLongTarget ?? awardTeam.GetClosestOutfieldPlayer(_restartPos + new Vector2D(awardTeam.AttackDirection * 32.0f, 0f), exclude: taker);
+                chosenTarget = awardTeam.GetClosestOutfieldPlayer(_restartPos + new Vector2D(awardTeam.AttackDirection * 32.0f, 0f), exclude: taker);
+                chosenIsShort = false;
             }
             if (chosenTarget != null)
             {
-                bool isShortBuildUp = (chosenTarget == bestShortTarget);
+                bool isShortBuildUp = chosenIsShort;
                 Vector2D aimPos = (!isShortBuildUp && MathF.Abs(chosenTarget.Position.Y) > 18.0f)
                     ? new Vector2D(chosenTarget.Position.X, MathUtils.Clamp(chosenTarget.Position.Y * 0.80f, -18.0f, 18.0f))
                     : chosenTarget.Position;
@@ -1386,7 +1503,7 @@ namespace Futgol.Engine.Core
             _refereePauseTimer = 0f;
             _takerRunUpTimer = 0f;
             _refereeRequiredPause = isThrowIn ? 0.45f : (isPenalty ? 1.8f : (isCorner ? 1.0f : 0.85f));
-            _stateTimer = isOffside ? 11.0f : (isThrowIn ? 6.0f : (isCorner ? 12.0f : (isPenalty ? 9.0f : 9.5f)));
+            _stateTimer = isOffside ? 11.0f : (isThrowIn ? 5.0f : (isCorner ? 12.0f : (isPenalty ? 9.0f : 9.5f)));
             _restartTeamId = restartTeamId;
             _restartPos = spot;
             _pendingOffside = null;

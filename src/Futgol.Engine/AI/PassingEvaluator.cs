@@ -157,18 +157,36 @@ namespace Futgol.Engine.AI
                 // Check Offside Legality at moment of pass (human vision perception margin allows marginal offside traps)
                 float visionOffsideMargin = 0.45f + ((100f - carrier.Attributes.Vision) / 99f) * 1.05f;
                 float offsideDelta = (teammate.Position.X - oppDefLineX) * attackDir;
-                bool isReceiverCurrentlyOffside = offsideDelta > visionOffsideMargin;
+                bool isReceiverCurrentlyOffside = (teammate.Position.X * attackDir > 0.05f)
+                    && ((teammate.Position.X - start.X) * attackDir > 0.05f)
+                    && (offsideDelta > visionOffsideMargin);
 
                 // --- PASS OPTION 1: PASS TO FEET / SHORT STRIDE (Accurate lead matching kicked speed & human inertia) ---
                 float approxPassDist = start.DistanceTo(teammate.Position);
                 float approxPassSpeed = MathF.Max(9.6f, 8.4f + approxPassDist * 0.56f + (carrier.Attributes.Passing / 99f) * 1.8f);
-                float approxFlightTime = approxPassDist / MathF.Max(6.5f, approxPassSpeed * MathF.Exp(-0.022f * approxPassDist));
+                float approxFlightTime = approxPassDist / MathF.Max(6.5f, approxPassSpeed * MathF.Exp(-0.024f * approxPassDist));
                 Vector2D dirToMate = (approxPassDist > 0.1f) ? (teammate.Position - start) / approxPassDist : new Vector2D(attackDir, 0f);
                 float mateSpeed = teammate.Velocity.Length();
                 float mateFwdAlign = (mateSpeed > 0.5f) ? (teammate.Velocity / mateSpeed).Dot(dirToMate) : 0f;
-                // Accurate pass-to-feet lead calibrated for human deceleration & stationary/jogging pockets (ThroughBall handles fast open space)
-                float leadCap = (mateFwdAlign >= 0.60f && mateSpeed >= 4.0f) ? 0.54f : ((mateFwdAlign >= 0.25f) ? 0.42f : (mateFwdAlign >= -0.20f ? 0.34f : 0.20f));
-                float leadFactor = (mateSpeed < 1.0f) ? 0.06f : MathF.Min(approxFlightTime * 0.52f, leadCap);
+                float leadFactor;
+                if (mateSpeed < 0.8f)
+                {
+                    leadFactor = 0.08f;
+                }
+                else if (mateFwdAlign >= -0.10f)
+                {
+                    // 1-step refined flight-time lead so moving receivers meet passes in stride without trailing behind feet
+                    float firstLead = MathUtils.Clamp(approxFlightTime * 0.82f, 0.14f, 1.15f);
+                    Vector2D estPos = PitchDimensions.ClampToPitch(teammate.Position + teammate.Velocity * firstLead, 0.8f);
+                    float refinedDist = start.DistanceTo(estPos);
+                    float refinedSpeed = MathF.Max(9.6f, 8.4f + refinedDist * 0.56f + (carrier.Attributes.Passing / 99f) * 1.8f);
+                    float refinedFlightTime = refinedDist / MathF.Max(6.5f, refinedSpeed * MathF.Exp(-0.024f * refinedDist));
+                    leadFactor = MathUtils.Clamp(refinedFlightTime * 0.82f, 0.14f, 1.15f);
+                }
+                else
+                {
+                    leadFactor = MathUtils.Clamp(approxFlightTime * 0.50f, 0.08f, 0.32f);
+                }
                 Vector2D targetFeet = teammate.Position + teammate.Velocity * leadFactor;
                 targetFeet = PitchDimensions.ClampToPitch(targetFeet, 0.8f);
                 float distFeet = start.DistanceTo(targetFeet);
@@ -199,13 +217,14 @@ namespace Futgol.Engine.AI
                     float anticipatedBurst = MathF.Max(0.5f, runnerForwardV > 0f ? runnerForwardV : (teammate.Attributes.Pace / 99f) * 3.5f);
                     
                     float distCarrierToTeammate = start.DistanceTo(teammate.Position);
-                    float baseLead = 3.0f + (teammate.Attributes.Pace / 99f) * 3.5f;
-                    float depthFactor = MathF.Max(0.80f, MathF.Min(1.1f, distCarrierToTeammate / 24.0f));
-                    float leadDist = baseLead * depthFactor + (anticipatedBurst * 0.35f);
-                    leadDist = MathF.Min(leadDist, 10.0f);
+                    float baseLead = 3.2f + (teammate.Attributes.Pace / 99f) * 4.2f;
+                    float depthFactor = MathF.Max(0.82f, MathF.Min(1.22f, distCarrierToTeammate / 22.0f));
+                    float leadDist = baseLead * depthFactor + (anticipatedBurst * 0.42f);
+                    float maxLeadDist = (distCarrierToTeammate >= 16.0f) ? 13.5f : 10.5f;
+                    leadDist = MathF.Min(leadDist, maxLeadDist);
 
-                    // Primary target: straight ahead into space
-                    Vector2D targetThrough = teammate.Position + new Vector2D(attackDir * leadDist, teammate.Velocity.Y * 0.35f);
+                    // Primary target: straight ahead into space (including diagonal/lateral stride component)
+                    Vector2D targetThrough = teammate.Position + new Vector2D(attackDir * leadDist, teammate.Velocity.Y * 0.72f);
                     targetThrough = PitchDimensions.ClampToPitch(targetThrough, 2.0f);
                     float distThrough = start.DistanceTo(targetThrough);
 
@@ -659,8 +678,9 @@ namespace Futgol.Engine.AI
             }
             else if (isBackwardPass && !isInDefensiveHalf && !isInMiddleThird)
             {
-                // In attacking third / penalty box, backward passes are heavily penalized so strikers drive forward on goal
-                retentionBonus = (carrier.Role == PlayerRole.ST) ? 0.15f : 0.30f;
+                // In attacking third / penalty box, keep cutbacks & patient wing recycles alive while penalizing central striker retreats
+                bool isWideRecycle = MathF.Abs(carrier.Position.Y) >= 10.5f && laneClear && closestMarkerDist >= 2.8f;
+                retentionBonus = isWideRecycle ? 0.85f : ((carrier.Role == PlayerRole.ST) ? 0.15f : 0.35f);
             }
             
             // Forward lookahead: only significant for genuinely dangerous final-third penetration
@@ -738,7 +758,7 @@ namespace Futgol.Engine.AI
                 totalScore *= 1.24f;
             }
 
-            // Attacking third: penalize aimless backpasses out of the attacking zone, strongly reward dangerous square cutbacks inside the box
+            // Attacking third: penalize aimless backpasses out of central shooting pockets, reward square cutbacks & wide patient recycles
             if (forwardProgress < -0.5f && ((start.X * attackDir > 18.0f) || carrierDistToGoal < 28.0f))
             {
                 bool isAttackingCutback = (MathF.Abs(carrier.Position.Y) > 7.0f && teammate.Position.DistanceTo(oppGoal) < 16.5f && MathF.Abs(teammate.Position.Y) < 11.5f && laneClear);
@@ -748,14 +768,14 @@ namespace Futgol.Engine.AI
                 }
                 else if (forwardProgress < -4.0f || carrierDistToGoal < 26.0f)
                 {
-                    bool allowPatientRecycle = (MathF.Abs(carrier.Position.Y) >= 13.0f || carrierMarkerDist < 3.6f)
-                        && forwardProgress >= -14.0f
-                        && closestMarkerDist >= 3.0f;
-                    totalScore *= allowPatientRecycle ? 0.58f : 0.08f; // Ease out from stalled attacks instead of blind crosses
+                    bool allowPatientRecycle = (MathF.Abs(carrier.Position.Y) >= 10.5f || carrierMarkerDist < 3.6f)
+                        && forwardProgress >= -16.0f
+                        && closestMarkerDist >= 2.8f;
+                    totalScore *= allowPatientRecycle ? 0.78f : 0.08f; // Allow patient wing recycle away from acute angle / dead ends
                 }
                 else
                 {
-                    totalScore *= 0.45f;
+                    totalScore *= (MathF.Abs(carrier.Position.Y) >= 10.5f ? 0.80f : 0.45f);
                 }
             }
 
@@ -787,7 +807,8 @@ namespace Futgol.Engine.AI
                 totalScore *= (1.0f + passMem.GetPassSuccessBias() * 0.14f);
             }
 
-            if (isReceiverCurrentlyOffside || (teammate.Position.X - oppDefLineX) * attackDir > -0.35f)
+            bool isAheadOfBallAndHalf = (teammate.Position.X * attackDir > 0.05f) && ((teammate.Position.X - start.X) * attackDir > 0.05f);
+            if (isReceiverCurrentlyOffside || (isAheadOfBallAndHalf && (teammate.Position.X - oppDefLineX) * attackDir > -0.35f))
             {
                 return;
             }

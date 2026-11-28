@@ -74,6 +74,61 @@ namespace Futgol.Engine.Entities.Goalkeeper
 
         private readonly ConditionalWeakTable<Player, GkDiveState> _diveStates = new();
 
+        /// <summary>
+        /// Pre-commits the goalkeeper on a penalty kick using anticipatory guesswork
+        /// (because 11m ball flight (~365-500ms) is faster than visual reaction + dive (~700-900ms)).
+        /// </summary>
+        public void CommitPenaltyGuess(
+            Player gk,
+            Vector2D guessInterceptPoint,
+            float launchSpeed,
+            bool stayCenter,
+            Player? penaltyTaker = null,
+            Ball? ball = null)
+        {
+            if (gk == null) return;
+            var state = _diveStates.GetOrCreateValue(gk);
+            ResetAllState(state);
+
+            if (stayCenter)
+            {
+                gk.EnterWallMode();
+                state.HasActiveThreat = true;
+                state.ThreatObservationTime = 0f;
+                state.RequiredReactionDelay = 0.42f;
+                state.LastShotToucher = penaltyTaker;
+                if (ball != null)
+                {
+                    float bSpd = ball.Velocity.Length();
+                    state.TrackedBallVelDir = bSpd > 1e-4f ? (ball.Velocity / bSpd) : Vector2D.UnitX;
+                    state.LastBallSpeed = bSpd;
+                    state.LastBallPos = ball.Position;
+                }
+                return;
+            }
+
+            Vector2D diveDelta = guessInterceptPoint - gk.Position;
+            Vector2D diveDir = (diveDelta.LengthSquared() > 1e-6f) ? diveDelta.Normalized() : -gk.Facing;
+            float clampedSpeed = MathUtils.Clamp(launchSpeed, 7.5f, ComputeMaxDiveSpeed(gk));
+            float intensity = MathUtils.Clamp((clampedSpeed - 5.5f) / 6.0f, 0.25f, 1.0f);
+            float jumpAirBonus = (gk.Attributes.Jumping / 99f) * 0.06f;
+            float airborneDuration = MathUtils.Clamp(0.22f + intensity * 0.16f + jumpAirBonus, 0.24f, 0.42f);
+
+            state.Phase = DivePhase.PushOff;
+            state.PhaseTimer = 0f;
+            state.PushOffDuration = PushOffDurationSeconds;
+            state.AirborneDuration = airborneDuration;
+            state.DiveDir = diveDir;
+            state.InterceptPoint = guessInterceptPoint;
+            state.LaunchSpeed = clampedSpeed;
+            state.InitialVelocity = Vector2D.Zero;
+
+            gk.TriggerDive(guessInterceptPoint, clampedSpeed);
+            gk.Facing = diveDir;
+            gk.DesiredFacing = diveDir;
+            gk.TargetPosition = guessInterceptPoint;
+        }
+
         public Vector2D DecidePosition(Player gk, Team team, Team oppTeam, Ball ball, Random rng, PlayerMind mind)
         {
             return TacticalMindEngine.EvaluateTacticalMind(gk, team, oppTeam, ball, rng, mind);

@@ -1,7 +1,7 @@
 {
-  "version": "0.1.0-prealpha.2",
-  "releaseDate": "2026-11-28",
-  "changelog": "Added built-in SHA256-verified Windows auto-updater with native prompt, HUD Update chip, --no-update flag, and automated version.json release manifests.",
+  "version": "0.1.0-prealpha.3",
+  "releaseDate": "2026-11-29",
+  "changelog": "Gameplay realism overhaul: kinematic arrival braking, committed through-ball chasing and lead prediction, proactive offside staying-onside, tactical throw-in timing, risk/reward goal kick, free kick & GK distribution decisions, GK box awareness & slow-ball claims, guess-based penalty dives, low-xG winger angle awareness & anti-suicide dribbling, lofted/whipped crosses, and realistic 90-minute stamina depletion.",
   "downloadUrl": "https://github.com/Y-GMR/Futgol/releases/latest/download/Futgol-Visualizer-win-x64.zip",
   "sha256": ""
 }

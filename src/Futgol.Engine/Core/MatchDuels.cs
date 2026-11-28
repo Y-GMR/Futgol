@@ -1408,11 +1408,13 @@ namespace Futgol.Engine.Core
                     float lateralReach = MathF.Abs(closestOnSeg.Y - gk.Position.Y);
                     bool isLongShotFlight = (_shotFlightTime >= 0.48f) || (shooter != null && gk.Position.DistanceTo(shooter.Position) >= 16.5f);
                     float maxCatchSpeed = isLongShotFlight ? 26.5f : 19.5f;
-                    bool isCleanCatch = (shotSpeed <= maxCatchSpeed)
-                        && (lateralReach <= lateralArmSpan * (isLongShotFlight ? 0.98f : 0.88f))
-                        && (contactDist <= 0.45f || isLongShotFlight)
-                        && (gk.Attributes.GkHandling >= 60f)
-                        && (!Ball.IsKnuckleball || isLongShotFlight);
+                    bool isSlowEnemyBallCatch = (shotSpeed <= 13.5f) && !Ball.IsKnuckleball && (gk.Attributes.GkHandling >= 50f);
+                    bool isCleanCatch = isSlowEnemyBallCatch
+                        || ((shotSpeed <= maxCatchSpeed)
+                            && (lateralReach <= lateralArmSpan * (isLongShotFlight ? 0.98f : 0.88f))
+                            && (contactDist <= 0.45f || isLongShotFlight)
+                            && (gk.Attributes.GkHandling >= 60f)
+                            && (!Ball.IsKnuckleball || isLongShotFlight));
 
                     if (isCleanCatch)
                     {

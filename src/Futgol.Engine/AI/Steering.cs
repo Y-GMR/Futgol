@@ -212,12 +212,19 @@ namespace Futgol.Engine.AI
             Vector2D toTarget = target - player.Position;
             float dist = toTarget.Length();
 
-            if (dist < 0.08f) return -player.Velocity * 3.0f;
+            if (dist < 0.08f) return -player.Velocity * 18.0f;
 
-            // Respect caller slowingRadius (e.g. crisp 0.45m GK step vs 1.5m positional settle); UpdateKinematics enforces human -maxDecel
-            float speed = (dist < slowingRadius) ? desiredSpeed * (dist / slowingRadius) : desiredSpeed;
+            // Physical stopping envelope (v^2 = 2 * a * d) prevents high-speed overshoot and reverse oscillation
+            float safeDecel = MathF.Max(2.5f, player.Attributes.GetMaxDeceleration() * 0.72f);
+            float brakingSpeed = MathF.Sqrt(2.0f * safeDecel * MathF.Max(0f, dist - 0.04f));
+            float rampSpeed = (dist < slowingRadius && slowingRadius > 0.01f)
+                ? desiredSpeed * (dist / slowingRadius)
+                : desiredSpeed;
+            float speed = MathF.Min(desiredSpeed, MathF.Min(brakingSpeed, rampSpeed));
+            float currentSpeed = player.Velocity.Length();
+            float gain = (currentSpeed > speed) ? 18.0f : 4.5f;
             Vector2D desiredVelocity = (toTarget / dist) * speed;
-            return (desiredVelocity - player.Velocity) * 2.5f;
+            return (desiredVelocity - player.Velocity) * gain;
         }
 
         public static Vector2D Separate(Player player, IReadOnlyList<Player> neighbors, float minDistance = 3.5f, float maxForce = 12.0f)

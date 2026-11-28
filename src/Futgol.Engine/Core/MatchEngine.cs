@@ -448,6 +448,44 @@ namespace Futgol.Engine.Core
             }
         }
 
+        private static bool HasReadyThrowInOption(Team awardTeam, Team oppTeam, Player taker, Vector2D restartPos)
+        {
+            for (int t = 0; t < awardTeam.Players.Count; t++)
+            {
+                var tm = awardTeam.Players[t];
+                if (tm == taker || tm.Role == PlayerRole.GK || tm.IsUnavailable) continue;
+                if (MathF.Abs(tm.Position.Y) > PitchDimensions.HalfWidth - 3.5f) continue;
+
+                float dist = restartPos.DistanceTo(tm.Position);
+                if (dist < 3.5f || dist > 18.5f) continue;
+
+                bool laneClear = true;
+                for (int o = 0; o < oppTeam.Players.Count; o++)
+                {
+                    if (oppTeam.Players[o].IsUnavailable) continue;
+                    if (MathUtils.DistanceSquaredPointToSegment(oppTeam.Players[o].Position, restartPos, tm.Position, out _) < 3.61f)
+                    {
+                        laneClear = false;
+                        break;
+                    }
+                }
+                if (!laneClear) continue;
+
+                float markerDist = 999f;
+                for (int o = 0; o < oppTeam.Players.Count; o++)
+                {
+                    if (oppTeam.Players[o].IsUnavailable) continue;
+                    float md = oppTeam.Players[o].Position.DistanceTo(tm.Position);
+                    if (md < markerDist) markerDist = md;
+                }
+                if (markerDist >= 3.0f)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public void Tick(float dt)
         {
             if (State == MatchState.FullTime) return;
@@ -1047,12 +1085,14 @@ namespace Futgol.Engine.Core
                     if (_setPiecePhase == SetPiecePhase.RefereeVerification)
                     {
                         walkSpeed = isThrowIn
-                            ? ((distToAnchor > 12.0f) ? 4.8f : (distToAnchor > 4.5f ? 3.8f : (distToAnchor > 1.5f ? 2.6f : 1.65f)))
+                            ? ((distToAnchor > 10.0f) ? 5.5f : (distToAnchor > 4.5f ? 4.2f : (distToAnchor > 1.5f ? 2.6f : 1.65f)))
                             : ((distToAnchor > 10.0f) ? 4.6f : (distToAnchor > 3.5f ? 3.1f : (distToAnchor > 1.2f ? 1.85f : 1.25f)));
                     }
                     else
                     {
-                        walkSpeed = (distToAnchor > 15.0f) ? 4.8f : (distToAnchor > 6.0f ? 3.8f : (distToAnchor > 2.5f ? 2.2f : 1.35f));
+                        walkSpeed = isThrowIn && distToAnchor > 8.0f
+                            ? 5.5f
+                            : ((distToAnchor > 15.0f) ? 4.8f : (distToAnchor > 6.0f ? 3.8f : (distToAnchor > 2.5f ? 2.2f : 1.35f)));
                     }
                     p.DesiredFacing = (_restartPos - p.Position).LengthSquared() > 0.01f
                         ? (_restartPos - p.Position).Normalized()
@@ -1074,8 +1114,9 @@ namespace Futgol.Engine.Core
                 switch (_setPiecePhase)
                 {
                     case SetPiecePhase.Repositioning:
-                        // Phase 1: Players jog/walk into tactical positions and taker must physically arrive at ball spot
-                        bool throwInCanProceed = isThrowIn && takerReady && (allSettled || _stateTimer < 4.4f);
+                        // Phase 1: Players jog/walk into tactical positions; throw-ins proceed early ONLY if a ready unmarked option exists, else wait patiently
+                        bool quickBeneficialThrow = isThrowIn && takerReady && HasReadyThrowInOption(awardTeam, oppTeam, taker!, _restartPos);
+                        bool throwInCanProceed = isThrowIn && takerReady && (quickBeneficialThrow || allSettled || _stateTimer <= 1.8f);
                         if ((takerReady && allSettled) || throwInCanProceed || (takerReady && _stateTimer <= 0.5f))
                         {
                             _settledHoldTimer += dt;
@@ -1438,9 +1479,10 @@ namespace Futgol.Engine.Core
                 ? Ball.Owner.Position
                 : null;
 
+            float matchEnduranceScale = 1.0f + MathF.Max(0f, Clock.ClockSpeedMultiplier - 1.0f) * 0.058f;
             for (int i = 0; i < 22; i++)
             {
-                _allPlayers[i].UpdateKinematics(dt);
+                _allPlayers[i].UpdateKinematics(dt, matchEnduranceScale);
             }
 
             if (EvaluateExhaustionInjuries(dt))

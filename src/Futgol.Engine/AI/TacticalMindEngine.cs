@@ -41,21 +41,61 @@ namespace Futgol.Engine.AI
                 float distToBallGk = player.Position.DistanceTo(ball.Position);
                 bool safeBallGoingOut = InterceptionSolver.IsSafeToLetBallGoOut(ball, myTeam, oppTeam);
                 bool canClaimBoxEnemyOrLoose = PitchDimensions.IsInsidePenaltyArea(ball.Position, gkOwnSide)
-                    && distToBallGk <= 6.5f
+                    && distToBallGk <= 14.5f
                     && (ball.LastTouchTeamId != player.TeamId || ball.IsDeflectionOrHeader || !ball.IsDeliberateFootPass)
                     && ball.Velocity.LengthSquared() < 256.0f;
                 if (ball.Owner == null && !safeBallGoingOut && (distToBallGk <= 3.5f || canClaimBoxEnemyOrLoose) && ball.Height <= 1.80f)
                 {
-                    player.State = PlayerState.ChasingBall;
-                    player.DribblePace = DribblePaceState.SprintBurst;
-                    player.IsMicroShuffling = false;
+                    Vector2D target = ball.Position;
+                    float gkClaimTime = distToBallGk / MathF.Max(4.5f, player.Attributes.GetMaxSprintSpeed());
+                    if (ball.Velocity.LengthSquared() > 1.0f && InterceptionSolver.TryFindInterception(player, ball, out Vector2D gkIntTarget, out float gkIntT, 2.5f))
+                    {
+                        target = gkIntTarget;
+                        gkClaimTime = gkIntT;
+                    }
+                    else if (ball.Velocity.LengthSquared() > 1.0f)
+                    {
+                        float predT = MathUtils.Clamp(distToBallGk / MathF.Max(4.5f, player.Attributes.GetMaxSprintSpeed()), 0.15f, 0.85f);
+                        InterceptionSolver.PredictBallState(ball, predT, out target, out _, out _, out _);
+                    }
 
-                    Vector2D target = ball.Position + ball.Velocity * 0.20f;
-                    mind.TacticalRoleDescription = "Goalkeeper Loose Ball Claim";
-                    mind.AddOption("Chase Loose Ball", 0.99f, "Sprinting to secure loose ball", true, 0.10f, TacticalIntentFlags.PrimaryHunter | TacticalIntentFlags.UrgentSprint | TacticalIntentFlags.AttackingBallOrSpace | TacticalIntentFlags.BypassMicroShuffle);
-                    mind.DesiredPosition = target;
-                    player.DesiredFacing = (ball.Position - player.Position).Normalized();
-                    return target;
+                    bool gkWinsBoxClaim = distToBallGk <= 3.5f;
+                    if (!gkWinsBoxClaim)
+                    {
+                        gkWinsBoxClaim = true;
+                        for (int o = 0; o < oppTeam.Players.Count; o++)
+                        {
+                            var opp = oppTeam.Players[o];
+                            if (opp.IsUnavailable || opp.Role == PlayerRole.GK) continue;
+                            float dOpp = opp.Position.DistanceTo(target);
+                            if (dOpp > 18.0f) continue;
+                            float oppEta = 0.12f + PlayerAttributes.ComputeMorinArrivalTime(
+                                (dOpp > 0.05f ? opp.Velocity.Dot((target - opp.Position) / dOpp) : 0f),
+                                opp.Attributes.GetMaxSprintSpeed(),
+                                opp.Attributes.GetMaxAcceleration(),
+                                opp.Attributes.GetMaxDeceleration(),
+                                MathF.Max(0f, dOpp - Ball.PhysicalContactRadius));
+                            if (oppEta <= gkClaimTime + 0.15f)
+                            {
+                                gkWinsBoxClaim = false;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (gkWinsBoxClaim)
+                    {
+                        player.State = PlayerState.ChasingBall;
+                        player.DribblePace = DribblePaceState.SprintBurst;
+                        player.IsMicroShuffling = false;
+
+                        target = PitchDimensions.ClampToPitch(target, 1.0f);
+                        mind.TacticalRoleDescription = "Goalkeeper Loose Ball Claim";
+                        mind.AddOption("Chase Loose Ball", 0.99f, "Sprinting to secure loose ball", true, 0.10f, TacticalIntentFlags.PrimaryHunter | TacticalIntentFlags.UrgentSprint | TacticalIntentFlags.AttackingBallOrSpace | TacticalIntentFlags.BypassMicroShuffle);
+                        mind.DesiredPosition = target;
+                        player.DesiredFacing = (ball.Position - player.Position).Normalized();
+                        return target;
+                    }
                 }
 
                 int ownGoalSide = (player.TeamId == 0) ? -1 : 1;
@@ -203,8 +243,10 @@ namespace Futgol.Engine.AI
                             shooterFocalPos = Vector2D.Lerp(threatActor.Position, ball.TargetPosition, 0.50f);
                         }
 
-                        // Assess cutback / square-pass / containment risk before stepping out to close the angle
-                        bool hasOpenSupportThreat = false;
+                        // Assess multi-attacker cutback / square-pass / containment threat before stepping out to close the angle
+                        int openSupportCount = 0;
+                        Player? topSupportThreat = null;
+                        float bestSupThreatScore = -1f;
                         bool isContainedByDefender = false;
                         Vector2D threatToGoalDir = (ownGoal - shooterFocalPos).Normalized();
 
@@ -213,7 +255,7 @@ namespace Futgol.Engine.AI
                             var sup = oppTeam.Players[o];
                             if (sup.IsUnavailable || sup.Role == PlayerRole.GK || sup == threatActor) continue;
                             float supGoalDist = sup.Position.DistanceTo(ownGoal);
-                            if (supGoalDist > 26.0f) continue;
+                            if (supGoalDist > 24.0f) continue;
 
                             float closestDefToSup = 999f;
                             for (int d = 0; d < myTeam.Players.Count; d++)
@@ -224,13 +266,28 @@ namespace Futgol.Engine.AI
                                 if (dd < closestDefToSup) closestDefToSup = dd;
                             }
 
-                            bool closerOrLevel = supGoalDist <= distThreatToOwnGoal + 3.0f;
-                            if (closestDefToSup >= 3.8f && closerOrLevel)
+                            float minDefToPassLane = 999f;
+                            for (int d = 0; d < myTeam.Players.Count; d++)
                             {
-                                hasOpenSupportThreat = true;
-                                break;
+                                var def = myTeam.Players[d];
+                                if (def.IsUnavailable || def.Role == PlayerRole.GK) continue;
+                                float dl = MathUtils.DistancePointToSegment(def.Position, shooterFocalPos, sup.Position, out _);
+                                if (dl < minDefToPassLane) minDefToPassLane = dl;
+                            }
+
+                            bool closerOrLevel = supGoalDist <= distThreatToOwnGoal + 4.5f;
+                            if (closestDefToSup >= 2.6f && minDefToPassLane >= 1.5f && closerOrLevel)
+                            {
+                                openSupportCount++;
+                                float supScore = (26.0f - supGoalDist) + closestDefToSup * 2.0f;
+                                if (supScore > bestSupThreatScore)
+                                {
+                                    bestSupThreatScore = supScore;
+                                    topSupportThreat = sup;
+                                }
                             }
                         }
+                        bool hasOpenSupportThreat = openSupportCount >= 1;
 
                         for (int d = 0; d < myTeam.Players.Count; d++)
                         {
@@ -244,14 +301,21 @@ namespace Futgol.Engine.AI
                             }
                         }
 
-                        // Set along angle bisector facing active carrier or waiting box shooter
+                        // Shade bisector subtly toward unmarked cutback runner in 2v1/multi-attacker danger while covering near post
+                        Vector2D angleFocalPos = shooterFocalPos;
+                        if (hasOpenSupportThreat && topSupportThreat != null)
+                        {
+                            float shadeWeight = (openSupportCount >= 2) ? 0.24f : 0.18f;
+                            angleFocalPos = Vector2D.Lerp(shooterFocalPos, topSupportThreat.Position, shadeWeight);
+                        }
+
                         Vector2D post1 = ownGoal + new Vector2D(0f, -PitchDimensions.GoalHalfWidth);
                         Vector2D post2 = ownGoal + new Vector2D(0f, PitchDimensions.GoalHalfWidth);
-                        Vector2D bisectorDir = ((shooterFocalPos - post1).Normalized() + (shooterFocalPos - post2).Normalized()).Normalized();
-                        if (bisectorDir.LengthSquared() < 0.1f) bisectorDir = (shooterFocalPos - ownGoal).Normalized();
+                        Vector2D bisectorDir = ((angleFocalPos - post1).Normalized() + (angleFocalPos - post2).Normalized()).Normalized();
+                        if (bisectorDir.LengthSquared() < 0.1f) bisectorDir = (angleFocalPos - ownGoal).Normalized();
 
                         float focalDist = shooterFocalPos.DistanceTo(ownGoal);
-                        bool lowRiskCloseAngle = oppCarrier != null && !hasOpenSupportThreat && !isContainedByDefender && focalDist >= 10.5f;
+                        bool lowRiskCloseAngle = oppCarrier != null && openSupportCount == 0 && !isContainedByDefender && focalDist >= 10.5f;
                         float setDistance;
                         if (lowRiskCloseAngle)
                         {
@@ -269,9 +333,11 @@ namespace Futgol.Engine.AI
                         }
                         else
                         {
-                            // High risk (open cutback runner, box scramble, or pass in transit): hold deeper set position to react across goal
-                            float maxAdvance = (oppCarrier != null) ? (isSweeper ? 3.9f : 3.2f) : 3.0f;
-                            setDistance = MathF.Max(1.9f, MathF.Min(maxAdvance, 1.85f + (26.0f - focalDist) * 0.085f));
+                            // High risk (open cutback runner / 2v1, box scramble, or pass in transit): hold deeper set position to react across goal
+                            float maxAdvance = hasOpenSupportThreat
+                                ? (openSupportCount >= 2 ? 2.25f : 2.55f)
+                                : ((oppCarrier != null) ? (isSweeper ? 3.9f : 3.2f) : 3.0f);
+                            setDistance = MathUtils.Clamp(1.65f + (26.0f - focalDist) * 0.055f, 1.60f, maxAdvance);
                         }
 
                         Vector2D rushPos = ownGoal + bisectorDir * setDistance;
@@ -362,23 +428,18 @@ namespace Futgol.Engine.AI
                     {
                         // Lead pass or through ball into forward space: drive onto intercept along live flight path
                         Vector2D fallbackIntercept = Vector2D.Zero;
-                        if (InterceptionSolver.TryFindForwardInterception(player, ball, attackDir, out Vector2D targetIntercept, out float _, maxPredictionSeconds: 5.0f))
+                        if (InterceptionSolver.TryFindForwardInterception(player, ball, attackDir, out Vector2D targetIntercept, out float _, maxPredictionSeconds: 5.5f))
                         {
                             nominalTarget = targetIntercept;
                         }
-                        else if (InterceptionSolver.TryFindInterception(player, ball, out fallbackIntercept, out float fallbackTime, maxPredictionSeconds: 5.0f) && fallbackTime < 5.0f)
+                        else if (InterceptionSolver.TryFindInterception(player, ball, out fallbackIntercept, out float fallbackTime, maxPredictionSeconds: 5.5f) && fallbackTime < 5.5f)
                         {
                             // Pass fell slightly short/level with runner: never overshoot away from the ball
                             nominalTarget = fallbackIntercept;
                         }
-                        else if (ballMoving && ball.Velocity.LengthSquared() > 16.0f && fallbackIntercept != Vector2D.Zero)
+                        else if (ballMoving && fallbackIntercept != Vector2D.Zero)
                         {
                             nominalTarget = fallbackIntercept;
-                        }
-                        else if (ballMoving)
-                        {
-                            MathUtils.DistancePointToSegment(player.Position, ball.Position, livePassEnd, out Vector2D closestOnLiveRay);
-                            nominalTarget = closestOnLiveRay;
                         }
                         else if (ball.ThroughBallTargetSpace != Vector2D.Zero && ball.ThroughBallTargetSpace.DistanceTo(ball.Position) < 4.0f)
                         {
@@ -386,7 +447,13 @@ namespace Futgol.Engine.AI
                         }
                         else
                         {
-                            nominalTarget = ball.Position + ball.Velocity * 0.45f;
+                            InterceptionSolver.PredictBallState(ball, 0.55f, out nominalTarget, out _, out _, out _);
+                        }
+
+                        if (ball.IsThroughBall)
+                        {
+                            player.State = PlayerState.ChasingBall;
+                            player.DribblePace = DribblePaceState.SprintBurst;
                         }
                     }
                     else
@@ -403,8 +470,14 @@ namespace Futgol.Engine.AI
                                 float jumpBeyondCorridor = (targetIntercept - closestOnLiveRay).Dot(ballDir);
                                 if (corridorAlong > 0.5f && lateralToLane <= 2.4f && jumpBeyondCorridor > 1.8f)
                                 {
-                                    // Receiver is right alongside the incoming corridor: step cleanly onto the ball path instead of chasing 5-12m downfield
-                                    nominalTarget = closestOnLiveRay;
+                                    float ballSpdAlong = MathF.Max(4.0f, ball.Velocity.Length() * MathF.Exp(-0.022f * corridorAlong));
+                                    float tBallAtClosest = corridorAlong / ballSpdAlong;
+                                    float tRecAtClosest = lateralToLane / MathF.Max(4.5f, player.Attributes.GetMaxSprintSpeed());
+                                    if (tBallAtClosest >= tRecAtClosest - 0.08f)
+                                    {
+                                        // Receiver is right alongside the incoming corridor and arrives in time: step cleanly onto ball path
+                                        nominalTarget = closestOnLiveRay;
+                                    }
                                 }
                             }
                         }
@@ -807,9 +880,15 @@ namespace Futgol.Engine.AI
                     else if (ball.Velocity.LengthSquared() > 1.0f)
                     {
                         bool found = InterceptionSolver.TryFindInterception(player, ball, out Vector2D interceptPoint, out float timeToIntercept, maxPredictionSeconds: 4.8f);
-                        baseTarget = (found && timeToIntercept < 4.8f) || (ball.Velocity.LengthSquared() > 9.0f && interceptPoint != Vector2D.Zero)
-                            ? interceptPoint
-                            : (ball.Position + ball.Velocity * 0.20f);
+                        if ((found && timeToIntercept < 4.8f) || (ball.Velocity.LengthSquared() > 9.0f && interceptPoint != Vector2D.Zero))
+                        {
+                            baseTarget = interceptPoint;
+                        }
+                        else
+                        {
+                            float predT = MathUtils.Clamp(distToBall / MathF.Max(5.0f, player.Attributes.GetMaxSprintSpeed()), 0.25f, 1.35f);
+                            InterceptionSolver.PredictBallState(ball, predT, out baseTarget, out _, out _, out _);
+                        }
                     }
                     else
                     {
@@ -901,8 +980,9 @@ namespace Futgol.Engine.AI
 
                 Player? secondClosestTeammate = (rankedTeammates.Count > 1) ? rankedTeammates[1].Player : null;
 
-                // 1. PRIMARY HUNTER BEYOND 6.0m: Closest teammate secures ball within 15.0m (or 26m if fast/contested)
-                if (!safeBallGoingOut && rank == 0 && (distToBall <= 15.0f || (isBallMoving && distToBall <= 26.0f)))
+                // 1. PRIMARY HUNTER BEYOND 6.0m: Closest teammate secures ball within 15.0m (or up to 38m on fast/through balls)
+                bool isFastOrThroughBall = ball.Velocity.LengthSquared() > 9.0f || ball.IsThroughBall;
+                if (!safeBallGoingOut && rank == 0 && (distToBall <= 15.0f || (isBallMoving && distToBall <= (isFastOrThroughBall ? 38.0f : 26.0f))))
                 {
                     bool urgentLooseContest = (distToBall <= 12.0f) || (minOppBallDist <= distToBall + 4.5f) || (ball.Velocity.LengthSquared() > 9.0f) || isOpponentThreateningBall;
                     player.State = urgentLooseContest ? PlayerState.ChasingBall : PlayerState.MovingToPosition;
@@ -914,9 +994,20 @@ namespace Futgol.Engine.AI
                     if (ball.Velocity.LengthSquared() > 1.0f)
                     {
                         bool hasIntercept = InterceptionSolver.TryFindInterception(player, ball, out Vector2D interceptPoint, out float timeToIntercept, maxPredictionSeconds: 4.8f);
-                        Vector2D bestTrajPoint = hasIntercept && timeToIntercept < 4.8f
-                            ? interceptPoint
-                            : ((ball.Velocity.LengthSquared() > 9.0f && interceptPoint != Vector2D.Zero) ? interceptPoint : PitchDimensions.ClampToPitch(ball.Position + ball.Velocity * 0.35f, 1.0f));
+                        Vector2D bestTrajPoint;
+                        if (hasIntercept && timeToIntercept < 4.8f)
+                        {
+                            bestTrajPoint = interceptPoint;
+                        }
+                        else if (ball.Velocity.LengthSquared() > 9.0f && interceptPoint != Vector2D.Zero)
+                        {
+                            bestTrajPoint = interceptPoint;
+                        }
+                        else
+                        {
+                            float predT = MathUtils.Clamp(distToBall / MathF.Max(5.0f, player.Attributes.GetMaxSprintSpeed()), 0.25f, 1.35f);
+                            InterceptionSolver.PredictBallState(ball, predT, out bestTrajPoint, out _, out _, out _);
+                        }
                         bestTrajPoint = PitchDimensions.ClampToPitch(bestTrajPoint, 1.0f);
                         mind.TacticalRoleDescription = "Trajectory Interceptor / Receiver";
                         mind.AddOption("Meet Ball on Intercept Trajectory", 0.98f, "Moving to intercept moving ball", true, 0.10f, hunterFlags);
@@ -924,7 +1015,8 @@ namespace Futgol.Engine.AI
                         return bestTrajPoint;
                     }
 
-                    Vector2D leadLoose = PitchDimensions.ClampToPitch(ball.Position + ball.Velocity * 0.35f, 1.0f);
+                    Vector2D leadLoose = ball.Position + ball.Velocity * 0.25f;
+                    leadLoose = PitchDimensions.ClampToPitch(leadLoose, 1.0f);
                     mind.TacticalRoleDescription = "Loose Ball Hunter";
                     mind.AddOption("Chase Loose Ball", 0.95f, "Moving to collect loose ball path", true, 0.15f, urgentLooseContest
                         ? (TacticalIntentFlags.PrimaryHunter | TacticalIntentFlags.UrgentSprint | TacticalIntentFlags.AttackingBallOrSpace | TacticalIntentFlags.BypassMicroShuffle)
@@ -1052,8 +1144,11 @@ namespace Futgol.Engine.AI
                 // 4. FORWARDS (ST, RW, LW): MAINTAIN FORWARD ATTACKING DEPTH & PASSING OUTLETS!
                 if (player.Role == PlayerRole.ST || player.Role == PlayerRole.RW || player.Role == PlayerRole.LW)
                 {
-                    float oppDefLineX = FindOpponentOffsideLineX(oppTeam, attackDir);
-                    float onsideX = oppDefLineX - (attackDir * 1.5f);
+                    float predDefLineX = FindPredictiveSafeOnsideLineX(oppTeam, attackDir);
+                    float skillTightness = (player.Attributes.AttackingPositioning + player.Attributes.Anticipation) / 198f;
+                    float baseBuffer = 1.85f - skillTightness * 0.70f;
+                    float momentumBuffer = MathF.Max(0f, player.Velocity.X * attackDir) * 0.20f;
+                    float onsideX = predDefLineX - (attackDir * (baseBuffer + momentumBuffer));
                     float channelY = player.HomePosition.Y;
                     Vector2D forwardTarget = new Vector2D(onsideX, channelY);
                     forwardTarget = PitchDimensions.ClampToPitch(forwardTarget, 2.0f);
@@ -1134,7 +1229,9 @@ namespace Futgol.Engine.AI
                             if (normal.LengthSquared() < 0.01f) normal = new Vector2D(0, 1);
 
                             Vector2D anchor = (player.HomePosition != Vector2D.Zero) ? player.HomePosition : player.Position;
-                            float safeAttOnsideX = (oppDefLineX * attackDir) - 0.65f;
+                            float predLaneLineX = FindPredictiveSafeOnsideLineX(oppTeam, attackDir);
+                            float skillTight = (player.Attributes.AttackingPositioning + player.Attributes.Anticipation) / 198f;
+                            float safeAttOnsideX = (predLaneLineX * attackDir) - (1.85f - skillTight * 0.70f);
 
                             Vector2D[] rawCands =
                             {
@@ -1230,8 +1327,12 @@ namespace Futgol.Engine.AI
                     }
                 }
 
-                // Overlapping Fullbacks (clamped onside so overlaps never ping-pong across the defensive line)
-                float safeOnsideDepth = MathF.Max(0f, MathF.Max((oppDefLineX * attackDir) - 0.55f, (ball.Position.X * attackDir) - 0.35f));
+                // Overlapping Fullbacks & Attacker Off-Ball Runs (proactively stay onside against stepping backline)
+                float predLineX = FindPredictiveSafeOnsideLineX(oppTeam, attackDir);
+                float offsideSkillTightness = (player.Attributes.AttackingPositioning + player.Attributes.Anticipation) / 198f;
+                float baseOnsideBuffer = 1.85f - offsideSkillTightness * 0.70f;
+                float fwdMomentumBuffer = MathF.Max(0f, player.Velocity.X * attackDir) * 0.20f;
+                float safeOnsideDepth = MathF.Max(0f, MathF.Max((predLineX * attackDir) - (baseOnsideBuffer + fwdMomentumBuffer), (ball.Position.X * attackDir) - 0.50f));
                 if ((player.Role == PlayerRole.LB || player.Role == PlayerRole.RB || player.Attributes.HasPlayStyle(PlayStyle.Rapid)) 
                     && distToCarrierSq < 676.0f && carrier.Position.X * attackDir > 0.0f
                     && player.MatchStamina >= 25f && player.BurstStamina >= 18f)
@@ -2170,6 +2271,55 @@ namespace Futgol.Engine.AI
             PlayerRole.CB => "Center Back Sweeper & Box Dominator",
             _ => "Defensive Cover"
         };
+
+        public static float FindPredictiveSafeOnsideLineX(Team oppTeam, int attackDir, float lookaheadSec = 0.55f)
+        {
+            float currentLineX = FindOpponentOffsideLineX(oppTeam, attackDir);
+            float deepestPredX = (attackDir > 0) ? -999f : 999f;
+            float secondDeepestPredX = deepestPredX;
+
+            var players = oppTeam.Players;
+            int count = players.Count;
+
+            for (int i = 0; i < count; i++)
+            {
+                if (players[i].IsUnavailable) continue;
+                float x = players[i].Position.X;
+                if (players[i].Position.LengthSquared() < 0.01f)
+                {
+                    if (players[i].HomePosition.LengthSquared() > 0.01f)
+                    {
+                        x = players[i].HomePosition.X;
+                    }
+                    else if (oppTeam.Formation != null && i < oppTeam.Formation.Positions.Count)
+                    {
+                        var fp = oppTeam.Formation.Positions[i];
+                        x = (oppTeam.AttackDirection * fp.NormalizedX) * (PitchDimensions.HalfLength - 5.0f);
+                    }
+                }
+
+                // Project defender forward only when stepping up toward midfield (away from own goal)
+                float stepUpVel = players[i].Velocity.X * (-attackDir);
+                float predX = (stepUpVel > 0.35f) ? (x + players[i].Velocity.X * lookaheadSec) : x;
+
+                if (attackDir > 0)
+                {
+                    if (predX > deepestPredX) { secondDeepestPredX = deepestPredX; deepestPredX = predX; }
+                    else if (predX > secondDeepestPredX) { secondDeepestPredX = predX; }
+                }
+                else
+                {
+                    if (predX < deepestPredX) { secondDeepestPredX = deepestPredX; deepestPredX = predX; }
+                    else if (predX < secondDeepestPredX) { secondDeepestPredX = predX; }
+                }
+            }
+
+            float predLine = (secondDeepestPredX == ((attackDir > 0) ? -999f : 999f)) ? deepestPredX : secondDeepestPredX;
+            predLine = (attackDir > 0) ? MathF.Max(0f, predLine) : MathF.Min(0f, predLine);
+
+            // Return the more conservative (closer to midfield) offside boundary
+            return (attackDir > 0) ? MathF.Min(currentLineX, predLine) : MathF.Max(currentLineX, predLine);
+        }
 
         public static float FindOpponentOffsideLineX(Team oppTeam, int attackDir)
         {

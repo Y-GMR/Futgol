@@ -377,7 +377,7 @@ namespace Futgol.Engine.Entities
             return 0.00009f * (fatigueRatio * fatigueRatio) * burstDepletion * reinjuryEscalation * durability * codLoad;
         }
 
-        public void UpdateKinematics(float dt)
+        public void UpdateKinematics(float dt, float matchEnduranceScale = 1.0f)
         {
             if (IsUnavailable)
             {
@@ -433,9 +433,19 @@ namespace Futgol.Engine.Entities
             if (ShotCooldown > 0f) ShotCooldown = MathF.Max(0f, ShotCooldown - dt);
             UpdateBreakoutTimer(dt);
 
-            // Periodic head-on-a-swivel micro-scan during off-ball scanning (boosted by Vision + Anticipation)
+            // Periodic head-on-a-swivel micro-scan during off-ball scanning (including GK box awareness)
             MicroScanTimer += dt;
-            if (!HasBall && Role != PlayerRole.GK && State != PlayerState.ChasingBall && !IsSprinting)
+            if (Role == PlayerRole.GK && !HasBall && GkStance != GoalkeeperStance.Diving && GkStance != GoalkeeperStance.Prone && !IsSprinting)
+            {
+                float scanSkill = (Attributes.Vision * 0.50f + Attributes.Anticipation * 0.50f) / 99f;
+                float scanPeriod = 1.85f - scanSkill * 0.60f;
+                float cyclePos = (MicroScanTimer % scanPeriod) / scanPeriod;
+                int cycleIdx = (int)(MicroScanTimer / scanPeriod);
+                float side = (cycleIdx % 2 == 0) ? 1f : -1f;
+                float maxAngle = 0.34f + (Attributes.Vision / 99f) * 0.21f;
+                MicroScanAngleOffset = side * maxAngle * MathF.Sin(cyclePos * MathF.PI);
+            }
+            else if (!HasBall && Role != PlayerRole.GK && State != PlayerState.ChasingBall && !IsSprinting)
             {
                 float scanSkill = (Attributes.Vision * 0.5f + Attributes.Anticipation * 0.5f) / 99f;
                 float scanPeriod = 2.60f - scanSkill * 1.10f;
@@ -529,6 +539,10 @@ namespace Futgol.Engine.Entities
                 bool isHighEffortSprint = currentSpeed > exertionSpeedGate
                     || (DribblePace == DribblePaceState.SprintBurst && (currentSpeed > 1.2f || accelLenSq > 1.0f))
                     || (Role != PlayerRole.GK && currentSpeed > 5.20f && accelLenSq > 14.0f && alignDot < 0.15f);
+                float aerobicScale = (matchEnduranceScale > 1.01f) ? (matchEnduranceScale * 3.6f) : 1.0f;
+                float lateMatchPacing = (matchEnduranceScale > 1.01f)
+                    ? ((MatchStamina < 42f) ? 0.01f : ((MatchStamina < 50f) ? 0.05f : ((MatchStamina < 60f) ? 0.30f : 1.0f)))
+                    : 1.0f;
                 if (isHighEffortSprint) // High-Intensity Sprint & maximal sprint/reversal effort
                 {
                     // Burst energy drains over ~8-9s of continuous off-ball max effort (ball-carrying sprint dribble drains faster)
@@ -540,7 +554,7 @@ namespace Futgol.Engine.Entities
                     BurstStamina = MathF.Max(0f, BurstStamina - burstDrain * dt);
 
                     // High-intensity sprints chip away at the overall MatchStamina cap
-                    float matchDrain = (0.16f + staminaStatFactor * 0.21f) * relentlessDamping;
+                    float matchDrain = (0.16f + staminaStatFactor * 0.21f) * relentlessDamping * matchEnduranceScale * lateMatchPacing;
                     MatchStamina = MathF.Max(0f, MatchStamina - matchDrain * dt);
                 }
                 else if (currentSpeed < 2.5f && !isOpposingMomentum && accelLenSq < 9.0f) // Walking / Catching breath / Static marking (not reversing/pushing hard)
@@ -554,7 +568,7 @@ namespace Futgol.Engine.Entities
                     BurstStamina = MathF.Min(MatchStamina, BurstStamina + burstRecovery * dt);
 
                     // Aerobic match stamina baseline drain during low-intensity walking
-                    float baselineDrain = (0.009f + staminaStatFactor * 0.006f) * relentlessDamping;
+                    float baselineDrain = (0.009f + staminaStatFactor * 0.006f) * relentlessDamping * aerobicScale * lateMatchPacing;
                     MatchStamina = MathF.Max(0f, MatchStamina - baselineDrain * dt);
                 }
                 else // Tactical Jogging / Striding pace (2.5m/s - 65% sprint)
@@ -571,7 +585,7 @@ namespace Futgol.Engine.Entities
                     }
 
                     float speedFraction = System.Math.Clamp((currentSpeed - 2.5f) / MathF.Max(1.0f, maxPossibleSpeed * 0.65f - 2.5f), 0f, 1f);
-                    float matchJogDrain = (0.012f + speedFraction * 0.012f + staminaStatFactor * 0.010f) * relentlessDamping;
+                    float matchJogDrain = (0.012f + speedFraction * 0.012f + staminaStatFactor * 0.010f) * relentlessDamping * aerobicScale * lateMatchPacing;
                     MatchStamina = MathF.Max(0f, MatchStamina - matchJogDrain * dt);
                 }
 
@@ -585,7 +599,7 @@ namespace Futgol.Engine.Entities
                         : MathUtils.Clamp((currentSpeed - 1.50f) / 5.30f, 0.18f, 1.15f);
                     float codPenaltyFactor = opposition * opposition * intensity;
                     float codBurstDrain = codPenaltyFactor * (44.0f + staminaStatFactor * 16.0f) * relentlessDamping;
-                    float codMatchDrain = codPenaltyFactor * (0.06f + staminaStatFactor * 0.05f) * relentlessDamping;
+                    float codMatchDrain = codPenaltyFactor * (0.06f + staminaStatFactor * 0.05f) * relentlessDamping * matchEnduranceScale * lateMatchPacing;
                     BurstStamina = MathF.Max(0f, BurstStamina - codBurstDrain * dt);
                     MatchStamina = MathF.Max(0f, MatchStamina - codMatchDrain * dt);
                 }

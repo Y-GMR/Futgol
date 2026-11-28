@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.1.0-alpha.1] - 2026-11-28
+## [0.1.0-prealpha.1] - 2026-11-28
 
 ### Added
 - Deterministic 50 Hz 2D match simulation engine (`Futgol.Engine`) with `0.535m` physical contact rules, 3D ball aerodynamics, dual-pool stamina, and IFAB match officials.

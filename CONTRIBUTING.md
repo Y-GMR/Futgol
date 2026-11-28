@@ -46,7 +46,7 @@ Futgol uses **Determinism-Aware Semantic Versioning** (`EPOCH.SIM.PATCH[-stage]`
 | `EPOCH` (`X.0.0`) | `0.x.y` marks pre-1.0 foundation development. Bump `X` (`1.0.0`+) for major architecture rewrites, timestep changes (`!= 50 Hz`), or breaking simulation/contract milestones. | `0.x.y` -> `1.0.0` |
 | `SIM` (`0.Y.0`) | Backwards-compatible new engine mechanics, visualizer tools, or any physics, AI, or stamina tuning that alters match outcomes for a fixed seed. | `0.1.0` -> `0.2.0` |
 | `PATCH` (`0.1.Z`) | Bug fixes, UI/HUD/font/icon polish, documentation, CI updates, or optimizations that preserve `Futgol.Engine` seed trajectories. | `0.1.0` -> `0.1.1` |
-| `-stage` (`-alpha.N`, `-beta.N`, `-rc.N`) | Optional pre-release tag for closed test snapshots before cutting a stable `SIM` or `EPOCH` release. | `0.2.0-alpha.1` |
+| `-stage` (`-prealpha.N`, `-alpha.N`, `-beta.N`, `-rc.N`) | Optional pre-release tag for early foundation or closed test builds before cutting a stable `SIM` or `EPOCH` release. | `0.1.0-prealpha.1` |
 
 ### Release Checklist
 

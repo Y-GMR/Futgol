@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-prealpha.2] - 2026-11-28
+
+### Added
+- Built-in Windows auto-updater (`UpdateManager`) checking GitHub Releases on startup with SHA256 verification, Zip Slip path validation, native `MessageBoxW` confirmation, HUD `Update` chip, PowerShell swap/rollback, and `--no-update` offline flag.
+- Automated `version.json` manifest generation and upload in [release.yml](.github/workflows/release.yml).
+
 ## [0.1.0-prealpha.1] - 2026-11-28
 
 ### Added

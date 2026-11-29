@@ -143,9 +143,13 @@ namespace Futgol.Engine.Entities
         public float PlannedHoldDuration { get; set; } = 0f;
         public float TouchCooldown { get; set; } = 0f;
         public Vector2D DribbleTouchOffset { get; set; } = Vector2D.Zero;
+        public Vector2D DesiredTouchOffset { get; set; } = Vector2D.Zero;
+        public Vector2D HeadGazeDir { get; set; } = Vector2D.Zero;
         public int LastPasserId { get; set; } = -1;
         public bool GkHoldingInHands { get; set; } = false;
         public float GkHandsHoldTimer { get; set; } = 0f;
+        public bool IsClaimingBoxBall { get; set; } = false;
+        public int AttackDirection { get; set; } = 0;
 
         // IFAB Law 12 Disciplinary & Injury State (persisted across half-time; never cleared by positional Reset)
         public int YellowCards { get; set; } = 0;
@@ -295,6 +299,9 @@ namespace Futgol.Engine.Entities
             PlannedHoldDuration = 0f;
             TouchCooldown = 0f;
             DribbleTouchOffset = Vector2D.Zero;
+            DesiredTouchOffset = Vector2D.Zero;
+            HeadGazeDir = facing;
+            IsClaimingBoxBall = false;
             BallControlCooldown = 0f;
             ActionCooldown = 0f;
             FollowThroughDuration = 0f;
@@ -488,13 +495,13 @@ namespace Futgol.Engine.Entities
             if (GkHoldingInHands)
             {
                 GkHandsHoldTimer += dt;
-                int ownBoxSide = (TeamId == 0) ? -1 : 1;
+                int ownBoxSide = (AttackDirection != 0) ? -AttackDirection : ((TeamId == 0) ? -1 : 1);
                 bool insideOwnBox = PitchDimensions.IsInsidePenaltyArea(Position, ownBoxSide)
                     && MathF.Abs(Position.X) >= 36.1f
                     && MathF.Abs(Position.Y) <= 20.10f;
-                if (GkHandsHoldTimer > 2.2f || !insideOwnBox)
+                if (GkHandsHoldTimer > 5.8f || !insideOwnBox)
                 {
-                    GkHoldingInHands = false; // drop to feet (also enforces Law 12 penalty area boundary)
+                    GkHoldingInHands = false; // drop to feet (enforces IFAB Law 12 6-second rule & penalty area boundary)
                 }
             }
 
@@ -665,6 +672,7 @@ namespace Futgol.Engine.Entities
 
             if (HasBall)
             {
+                Vector2D desiredTouch;
                 if (DribblePace == DribblePaceState.SprintBurst)
                 {
                     // Controlled sprint dribble: 94.5% - 98.5% max sprint speed (slight dribble penalty relative to unencumbered sprinters)
@@ -674,31 +682,61 @@ namespace Futgol.Engine.Entities
                     sprintDribbleMult = MathF.Min(0.985f, sprintDribbleMult);
                     maxSpeed *= sprintDribbleMult;
 
-                    Vector2D fwd = (Velocity.LengthSquared() > 0.1f) ? Velocity.Normalized() : Facing;
+                    Vector2D fwd = (DesiredTouchOffset.LengthSquared() > 0.01f)
+                        ? DesiredTouchOffset.Normalized()
+                        : ((Velocity.LengthSquared() > 0.1f) ? Velocity.Normalized() : Facing);
                     float sprintTouchOffset = Ball.PhysicalContactRadius - 0.05f + ((100f - Attributes.BallControl) / 99f) * 0.05f;
                     sprintTouchOffset = System.Math.Clamp(sprintTouchOffset, 0.485f, Ball.PhysicalContactRadius);
-                    DribbleTouchOffset = fwd * sprintTouchOffset;
+                    desiredTouch = fwd * sprintTouchOffset;
                 }
                 else if (IsShielding || DribblePace == DribblePaceState.ShieldingTouch)
                 {
                     // Tight shielding touch under pressure: controlled pace (~52% speed), ball held tight to body
                     maxSpeed *= 0.52f;
-                    Vector2D shieldDir = (DribbleTouchOffset.LengthSquared() > 0.01f) ? DribbleTouchOffset.Normalized() : Facing;
-                    DribbleTouchOffset = shieldDir * Ball.PhysicalContactRadius;
+                    Vector2D shieldDir = (DesiredTouchOffset.LengthSquared() > 0.01f)
+                        ? DesiredTouchOffset.Normalized()
+                        : ((DribbleTouchOffset.LengthSquared() > 0.01f) ? DribbleTouchOffset.Normalized() : Facing);
+                    desiredTouch = shieldDir * Ball.PhysicalContactRadius;
                 }
                 else if (DribblePace == DribblePaceState.BurstCut)
                 {
                     // Sudden burst change of direction: explosive pace (~96% speed), quick lateral/diagonal deflection
                     maxSpeed *= 0.96f;
-                    Vector2D cutDir = (DribbleTouchOffset.LengthSquared() > 0.01f) ? DribbleTouchOffset.Normalized() : Facing;
-                    DribbleTouchOffset = cutDir * Ball.PhysicalContactRadius;
+                    Vector2D cutDir = (DesiredTouchOffset.LengthSquared() > 0.01f)
+                        ? DesiredTouchOffset.Normalized()
+                        : ((DribbleTouchOffset.LengthSquared() > 0.01f) ? DribbleTouchOffset.Normalized() : Facing);
+                    desiredTouch = cutDir * Ball.PhysicalContactRadius;
                 }
                 else
                 {
                     // Controlled cruising dribble: 85% - 97% max sprint speed
                     maxSpeed *= GetCruisingDribbleSpeedMultiplier();
-                    Vector2D fwd = (Velocity.LengthSquared() > 0.1f) ? Velocity.Normalized() : Facing;
-                    DribbleTouchOffset = fwd * Ball.PhysicalContactRadius;
+                    Vector2D fwd = (DesiredTouchOffset.LengthSquared() > 0.01f)
+                        ? DesiredTouchOffset.Normalized()
+                        : ((Velocity.LengthSquared() > 0.1f) ? Velocity.Normalized() : Facing);
+                    desiredTouch = fwd * Ball.PhysicalContactRadius;
+                }
+
+                // Smoothly orbit ball around carrier circumference instead of teleporting side-to-side across body
+                if (DribbleTouchOffset.LengthSquared() < 0.01f)
+                {
+                    DribbleTouchOffset = desiredTouch;
+                }
+                else
+                {
+                    float curLen = DribbleTouchOffset.Length();
+                    float tgtLen = desiredTouch.Length();
+                    Vector2D curDir = DribbleTouchOffset / curLen;
+                    Vector2D tgtDir = (tgtLen > 0.01f) ? (desiredTouch / tgtLen) : curDir;
+                    float curAng = MathF.Atan2(curDir.Y, curDir.X);
+                    float tgtAng = MathF.Atan2(tgtDir.Y, tgtDir.X);
+                    float angDiff = MathUtils.NormalizeAngle(tgtAng - curAng);
+                    float orbitSkill = (Attributes.Dribbling * 0.50f + Attributes.Agility * 0.50f) / 99f;
+                    float maxOrbitStep = (11.0f + orbitSkill * 4.5f) * dt;
+                    float step = MathUtils.Clamp(angDiff, -maxOrbitStep, maxOrbitStep);
+                    float newAng = curAng + step;
+                    float blendedLen = curLen + (tgtLen - curLen) * MathF.Min(1.0f, 14.0f * dt);
+                    DribbleTouchOffset = new Vector2D(MathF.Cos(newAng), MathF.Sin(newAng)) * blendedLen;
                 }
             }
             else
@@ -752,6 +790,29 @@ namespace Futgol.Engine.Entities
                     // Morin A-S linear decay on forward propulsion; Harper/LaLiga eccentric braking cap on decel
                     float s0 = MathF.Max(maxSpeed * 1.18f, maxSpeed + 1.00f);
                     float forwardCap = maxAcc * MathF.Max(0.10f, 1.0f - (speedNow / s0));
+                    bool carrierSharpBrakeWrap = false;
+                    if (HasBall && TargetPosition != Vector2D.Zero && speedNow > 1.8f)
+                    {
+                        Vector2D toTgt = TargetPosition - Position;
+                        if (toTgt.LengthSquared() > 0.12f)
+                        {
+                            Vector2D tgtDir = toTgt.Normalized();
+                            if (vHat.Dot(tgtDir) < 0.25f)
+                            {
+                                carrierSharpBrakeWrap = true;
+                            }
+                            if (DribbleTouchOffset.LengthSquared() > 0.01f)
+                            {
+                                float curBallAng = MathF.Atan2(DribbleTouchOffset.Y, DribbleTouchOffset.X);
+                                float tgtBallAng = MathF.Atan2(tgtDir.Y, tgtDir.X);
+                                if (MathF.Abs(MathUtils.NormalizeAngle(tgtBallAng - curBallAng)) > 0.70f && speedNow < 3.6f)
+                                {
+                                    // Hold acceleration briefly until orbital wrap carries ball onto new exit foot
+                                    forwardCap *= 0.28f;
+                                }
+                            }
+                        }
+                    }
                     if (DesiredFacing.HasValue
                         && State != PlayerState.ChasingBall
                         && !IsSprintLatched
@@ -768,12 +829,17 @@ namespace Futgol.Engine.Entities
 
                     float clampedAlong = (accAlong >= 0f)
                         ? MathF.Min(accAlong, forwardCap)
-                        : MathF.Max(accAlong, -maxDecel);
+                        : MathF.Max(accAlong, -(carrierSharpBrakeWrap ? maxDecel * 1.15f : maxDecel));
                     isHardBrakingPlant = (clampedAlong < -1.0f);
 
                     float activeLatCap = (speedNow <= 6.20f) ? MathF.Max(maxLatAccel, maxAcc * 1.65f) : maxLatAccel;
                     float clampedLatMag = MathF.Min(accLatMag, activeLatCap);
-                    if (accAlong < -maxDecel && accLatMag > 1e-4f)
+                    if (carrierSharpBrakeWrap)
+                    {
+                        // Decel-chop in place instead of driving a wide car-like U-turn arc while holding the ball
+                        clampedLatMag *= 0.22f;
+                    }
+                    else if (accAlong < -maxDecel && accLatMag > 1e-4f)
                     {
                         // Preserve braking direction ratio on near-180 reversals instead of saturating lateral force into a wide car U-turn
                         float brakeRatio = MathF.Max(0.12f, maxDecel / (-accAlong));
@@ -847,7 +913,12 @@ namespace Futgol.Engine.Entities
             }
 
             Position += Velocity * dt;
-            Position = PitchDimensions.ClampToPitch(Position, 0.5f);
+            // Genuine momentum carries players up to touchline runoff (-2.2m past chalk) instead of hitting an invisible wall inside bounds
+            Position = PitchDimensions.ClampToPitch(Position, -2.2f);
+            if (!HasBall && !PitchDimensions.IsInsidePitch(Position, 0.25f))
+            {
+                Velocity *= MathF.Pow(0.92f, dt / 0.02f);
+            }
 
             Acceleration = Vector2D.Zero;
 
@@ -874,6 +945,42 @@ namespace Futgol.Engine.Entities
                 Facing = new Vector2D(MathF.Cos(newAngle), MathF.Sin(newAngle));
             }
             DesiredFacing = null;
+        }
+
+        public void UpdateHeadGaze(Vector2D ballPos, float dt)
+        {
+            Vector2D facing = (Facing.LengthSquared() > 0.01f) ? Facing.Normalized() : Vector2D.UnitX;
+            if (HeadGazeDir.LengthSquared() < 0.01f) HeadGazeDir = facing;
+
+            float visionSkill = MathUtils.Clamp((Attributes.Vision * 0.55f + Attributes.DefensiveAwareness * 0.45f) / 99f, 0f, 1f);
+            Vector2D deltaBall = ballPos - Position;
+            float distToBall = deltaBall.Length();
+            float ballProximityTunnel = (distToBall < 12.0f) ? (1.0f - distToBall / 12.0f) * 0.45f : 0f;
+            float sprintTunnel = IsSprinting ? 0.30f : 0f;
+            float tunnelVision = MathUtils.Clamp((ballProximityTunnel + sprintTunnel) * (1.20f - visionSkill * 0.45f), 0f, 0.75f);
+
+            Vector2D targetHead = facing;
+            if (distToBall > 0.1f)
+            {
+                Vector2D toBall = deltaBall / distToBall;
+                float ballDot = facing.Dot(toBall);
+                float dotSmooth = MathUtils.Clamp((ballDot + 0.45f) / 0.70f, 0f, 1f);
+                float ballGazePull = 0.05f + dotSmooth * (0.20f + tunnelVision * 0.15f);
+                targetHead = (facing * (1.0f - ballGazePull) + toBall * ballGazePull).Normalized();
+                if (targetHead.LengthSquared() < 0.01f) targetHead = facing;
+            }
+            if (MathF.Abs(MicroScanAngleOffset) > 0.005f)
+            {
+                targetHead = targetHead.Rotate(MicroScanAngleOffset).Normalized();
+            }
+
+            float curAng = MathF.Atan2(HeadGazeDir.Y, HeadGazeDir.X);
+            float tgtAng = MathF.Atan2(targetHead.Y, targetHead.X);
+            float diff = MathUtils.NormalizeAngle(tgtAng - curAng);
+            float maxNeckStep = (4.0f + visionSkill * 2.5f) * dt;
+            float step = MathUtils.Clamp(diff, -maxNeckStep, maxNeckStep);
+            float newAng = curAng + step;
+            HeadGazeDir = new Vector2D(MathF.Cos(newAng), MathF.Sin(newAng));
         }
     }
 }

@@ -199,8 +199,19 @@ namespace Futgol.Engine.Core
             int count = players.Count;
             bool shouldRecordMind = MindTelemetry.EnableMindLogging && (CurrentTick % 50 == 0);
 
-            for (int i = 0; i < count; i++)
+            int gkIdx = -1;
+            for (int p = 0; p < count; p++)
             {
+                if (players[p].Role == PlayerRole.GK)
+                {
+                    players[p].IsClaimingBoxBall = false;
+                    if (!players[p].IsUnavailable) gkIdx = p;
+                }
+            }
+
+            for (int pass = 0; pass < count; pass++)
+            {
+                int i = (gkIdx >= 0) ? (pass == 0 ? gkIdx : (pass <= gkIdx ? pass - 1 : pass)) : pass;
                 var player = players[i];
                 if (player.IsUnavailable) continue;
                 var mind = _playerMinds[playerOffset + i];
@@ -231,7 +242,7 @@ namespace Futgol.Engine.Core
                 bool gkClaimingBoxBall = false;
                 if (player.Role == PlayerRole.GK && player.GkController != null)
                 {
-                    int gkOwnSide = (player.TeamId == 0) ? -1 : 1;
+                    int gkOwnSide = -team.AttackDirection;
                     bool isSweeperOrBold = player.Attributes.GkArchetype == GoalkeeperArchetype.SweeperKeeper
                         || player.Attributes.HasPlayStyle(PlayStyle.RushOut)
                         || player.Attributes.Bravery >= 76f;
@@ -295,6 +306,7 @@ namespace Futgol.Engine.Core
                     if (gkCanChaseLoose)
                     {
                         gkClaimingBoxBall = true;
+                        player.IsClaimingBoxBall = ballInOwnBox || distBallToGoal <= 20.5f || distGkToBall <= 6.5f;
                         desiredPos = PitchDimensions.ClampToPitch(gkClaimTarget, 1.0f);
                         player.State = PlayerState.ChasingBall;
                         player.DribblePace = DribblePaceState.SprintBurst;
@@ -305,6 +317,7 @@ namespace Futgol.Engine.Core
                     }
                     else
                     {
+                        player.IsClaimingBoxBall = false;
                         desiredPos = player.GkController.DecidePosition(player, team, oppTeam, Ball, Rng, mind);
                     }
                 }
@@ -315,7 +328,20 @@ namespace Futgol.Engine.Core
 
                 if (!player.HasBall)
                 {
-                    if (player.IsSprintLatched && Ball.IsThroughBall && Ball.IntendedReceiver == player)
+                    bool teamGkClaimed = player.Role != PlayerRole.GK
+                        && Ball.Owner == null
+                        && team.Goalkeeper != null
+                        && team.Goalkeeper.IsClaimingBoxBall
+                        && PitchDimensions.IsInsidePenaltyArea(Ball.Position, -team.AttackDirection);
+
+                    if (teamGkClaimed)
+                    {
+                        player.ReleaseSprintLatch();
+                        if (Ball.IntendedReceiver == player) Ball.IntendedReceiver = null;
+                        player.TargetPosition = desiredPos;
+                        if (player.State == PlayerState.ChasingBall) player.State = PlayerState.MovingToPosition;
+                    }
+                    else if (player.IsSprintLatched && Ball.IsThroughBall && Ball.IntendedReceiver == player)
                     {
                         player.TargetPosition = player.SprintLatchTarget;
                         Vector2D lookPos = (desiredPos != Vector2D.Zero && Ball.Velocity.LengthSquared() > 0.25f)
@@ -471,7 +497,7 @@ namespace Futgol.Engine.Core
                                         player.DesiredFacing = idealKickDir;
                                         player.IsShielding = false;
                                         player.DribblePace = DribblePaceState.ShieldingTouch;
-                                        player.DribbleTouchOffset = idealKickDir * Ball.PhysicalContactRadius;
+                                        player.DesiredTouchOffset = idealKickDir * Ball.PhysicalContactRadius;
                                         player.ActionCooldown = 0.04f;
                                         player.LastDecisionLog = "Pivoting body into forward kick cone";
                                         steeringForce += -player.Velocity * 1.5f;
@@ -507,6 +533,21 @@ namespace Futgol.Engine.Core
                                 case ActionType.Dribble:
                                 player.State = PlayerState.Dribbling;
                                 player.TargetPosition = decision.TargetPosition;
+
+                                // Detect sharp direction change / 180-degree reversal: brake sharply & orbit ball instead of wide car-arc turning
+                                Vector2D toDribbleTarget = player.TargetPosition - player.Position;
+                                Vector2D intendedCarryDir = (toDribbleTarget.LengthSquared() > 0.04f) ? toDribbleTarget.Normalized() : player.Facing;
+                                float carrySpeedNow = player.Velocity.Length();
+                                if (carrySpeedNow > 2.2f && intendedCarryDir.Dot(player.Velocity / carrySpeedNow) < 0.25f)
+                                {
+                                    player.IsShielding = false;
+                                    player.DribblePace = DribblePaceState.CuttingTakeOn;
+                                    player.DesiredFacing = intendedCarryDir;
+                                    player.DesiredTouchOffset = intendedCarryDir * Ball.PhysicalContactRadius;
+                                    steeringForce += -(player.Velocity / carrySpeedNow) * 18.0f + intendedCarryDir * 5.0f;
+                                    player.ActionCooldown = 0.06f;
+                                    break;
+                                }
 
                                 // Find closest opposing defenders in front and across all angles
                                 float minOppDistAhead = 999f;
@@ -549,7 +590,7 @@ namespace Futgol.Engine.Core
                                     float minOffset = Ball.PhysicalContactRadius - 0.05f; // 0.485f
                                     float controlPenalty = ((100.0f - player.Attributes.BallControl) / 99.0f) * 0.05f;
                                     float sprintTouchOffset = MathUtils.Clamp(minOffset + controlPenalty, 0.485f, Ball.PhysicalContactRadius);
-                                    player.DribbleTouchOffset = fwd * sprintTouchOffset;
+                                    player.DesiredTouchOffset = fwd * sprintTouchOffset;
                                     steeringForce += Steering.Seek(player, player.TargetPosition, targetSpeed) * 4.5f;
                                     float dribbleCadence = 0.14f;
                                     player.ActionCooldown = dribbleCadence + ((100f - player.Attributes.Composure) / 99f) * 0.06f;
@@ -564,7 +605,7 @@ namespace Futgol.Engine.Core
                                         Logger.LogAction(CurrentTick, Clock.ElapsedSeconds, player, "COMPOSED_CARRYING", player.Position, "Carrying into open forward space");
                                     }
                                     Vector2D carryTouchDir = (player.Velocity.LengthSquared() > 0.25f) ? player.Velocity.Normalized() : player.Facing;
-                                    player.DribbleTouchOffset = carryTouchDir * Ball.PhysicalContactRadius;
+                                    player.DesiredTouchOffset = carryTouchDir * Ball.PhysicalContactRadius;
                                     steeringForce += Steering.Seek(player, player.TargetPosition, targetSpeed) * 2.8f;
                                     float dribbleCadence = 0.12f;
                                     player.ActionCooldown = dribbleCadence + ((100f - player.Attributes.Composure) / 99f) * 0.06f;
@@ -589,7 +630,7 @@ namespace Futgol.Engine.Core
                                     }
 
                                     player.TargetPosition = PitchDimensions.ClampToPitch(player.Position + burstDir * 5.5f, 1.5f);
-                                    player.DribbleTouchOffset = burstDir * Ball.PhysicalContactRadius;
+                                    player.DesiredTouchOffset = burstDir * Ball.PhysicalContactRadius;
                                     player.TouchCooldown = 0.28f;
                                     targetSpeed = maxSpeed * 0.91f;
                                     player.ApplyForce(burstDir * 15.0f);
@@ -606,7 +647,7 @@ namespace Futgol.Engine.Core
                                         : ((player.Position.Y > closestOppPosAhead.Value.Y) ? 0.75f : -0.75f);
                                     Vector2D lateralCut = new Vector2D(team.AttackDirection * 0.65f, cutDir).Normalized();
                                     player.TargetPosition = PitchDimensions.ClampToPitch(player.Position + lateralCut * 6.5f, 2.0f);
-                                    player.DribbleTouchOffset = lateralCut * Ball.PhysicalContactRadius;
+                                    player.DesiredTouchOffset = lateralCut * Ball.PhysicalContactRadius;
                                     player.TouchCooldown = 0.28f;
                                     steeringForce += Steering.Seek(player, player.TargetPosition, targetSpeed) * 2.8f;
                                     float dribbleCadence = 0.14f;
@@ -647,7 +688,7 @@ namespace Futgol.Engine.Core
                                     {
                                         player.Facing = awayFromPresser;
                                     }
-                                    player.DribbleTouchOffset = awayFromPresser * Ball.PhysicalContactRadius;
+                                    player.DesiredTouchOffset = awayFromPresser * Ball.PhysicalContactRadius;
                                     player.TouchCooldown = 0.22f;
                                     player.BodyBalance = MathF.Min(1.0f, player.BodyBalance + 0.12f);
                                     targetSpeed = maxSpeed * 0.52f;
@@ -667,7 +708,7 @@ namespace Futgol.Engine.Core
                                         Logger.LogAction(CurrentTick, Clock.ElapsedSeconds, player, "COMPOSED_CARRYING", player.Position, "Carrying into open forward space");
                                     }
                                     Vector2D carryTouchDir = (player.Velocity.LengthSquared() > 0.25f) ? player.Velocity.Normalized() : player.Facing;
-                                    player.DribbleTouchOffset = carryTouchDir * Ball.PhysicalContactRadius;
+                                    player.DesiredTouchOffset = carryTouchDir * Ball.PhysicalContactRadius;
                                     steeringForce += Steering.Seek(player, player.TargetPosition, targetSpeed) * 2.8f;
                                     float dribbleCadence = 0.12f;
                                     player.ActionCooldown = dribbleCadence + ((100f - player.Attributes.Composure) / 99f) * 0.06f;
@@ -725,7 +766,7 @@ namespace Futgol.Engine.Core
                     // Prevent 2nd/3rd teammates from stacking directly on top of the primary ball challenger
                     if (!isPrimaryHunter && closestTeammateToBall != null && closestTeammateToBallSq < 2.25f && myDistToBallSq < 9.0f)
                     {
-                        Vector2D ownGoalCenter = (player.TeamId == 0) ? PitchDimensions.HomeGoalCenter : PitchDimensions.AwayGoalCenter;
+                        Vector2D ownGoalCenter = (team.AttackDirection > 0) ? PitchDimensions.HomeGoalCenter : PitchDimensions.AwayGoalCenter;
                         Vector2D toGoal = (ownGoalCenter - Ball.Position).Normalized();
                         if (toGoal.LengthSquared() < 0.01f) toGoal = new Vector2D(-team.AttackDirection, 0f);
                         Vector2D latAxis = new Vector2D(-toGoal.Y, toGoal.X);
@@ -760,7 +801,7 @@ namespace Futgol.Engine.Core
                     if (Ball.Owner != null && Ball.Owner.TeamId != player.TeamId)
                     {
                         float distToCarrier = player.Position.DistanceTo(Ball.Owner.Position);
-                        Vector2D ownGoal = (player.TeamId == 0) ? PitchDimensions.HomeGoalCenter : PitchDimensions.AwayGoalCenter;
+                        Vector2D ownGoal = (team.AttackDirection > 0) ? PitchDimensions.HomeGoalCenter : PitchDimensions.AwayGoalCenter;
                         Vector2D carrierToGoal = (ownGoal - Ball.Owner.Position).Normalized();
                         Vector2D carrierToDef = (player.Position - Ball.Owner.Position).Normalized();
                         // Recovering defenders behind the carrier step out to the near shoulder instead of charging straight into their back
@@ -775,22 +816,35 @@ namespace Futgol.Engine.Core
                         bool isPrimaryPresser = isPrimaryHunter || mind.HasIntent(TacticalIntentFlags.FirstDefender) || mind.HasIntent(TacticalIntentFlags.CloseDown);
                         bool isBooked = player.YellowCards >= 1;
                         bool inOwnPenaltyBox = MathF.Abs(player.Position.X) >= 35.8f && MathF.Abs(player.Position.Y) <= 20.16f;
-                        float engageRange = (isBooked && !inOwnPenaltyBox) ? 2.40f : 3.20f;
                         bool beatenByCarrier = player.Memory.TryGetEncounter(Ball.Owner.Id, out var defMem)
                             && defMem != null
                             && defMem.GetDuelAdvantageScore() < -0.25f;
-                        bool isEngagingTackle = distToCarrier <= engageRange
-                            || (!isBooked && !beatenByCarrier && mind.HasIntent(TacticalIntentFlags.CloseDown)
-                                && (distToCarrier < 3.6f || player.Attributes.StandTackle > 50f || player.Attributes.Aggression > 50f));
-                        if (isPrimaryPresser && !isEngagingTackle && player.DefensiveMove != DefensiveMoveState.SlideTackle && distToCarrier < 3.8f && carrierToDef.Dot(carrierToGoal) > 0.25f)
+                        float distToLiveBall = player.Position.DistanceTo(Ball.Position);
+                        float distToOwnGoal = player.Position.DistanceTo(ownGoal);
+                        bool carrierExposedMistake = Ball.Owner.DribblePace == DribblePaceState.SprintBurst
+                            || Ball.Owner.DribblePace == DribblePaceState.CuttingTakeOn
+                            || Ball.Owner.BodyBalance < 0.82f
+                            || Ball.Owner.MentalityState.IsCrumbling
+                            || Ball.Owner.CarrierHoldTime > 0.48f
+                            || Ball.Owner.Velocity.LengthSquared() < 16.0f
+                            || distToLiveBall <= 2.05f;
+                        bool isEngagingTackle = (!isBooked && !beatenByCarrier && mind.HasIntent(TacticalIntentFlags.CloseDown) && carrierExposedMistake && distToCarrier <= 3.3f)
+                            || (distToLiveBall <= 2.00f && !beatenByCarrier)
+                            || (distToOwnGoal < 42.0f && distToCarrier <= 2.95f && !beatenByCarrier)
+                            || (inOwnPenaltyBox && distToCarrier <= 2.45f);
+                        if (isPrimaryPresser && !isEngagingTackle && player.DefensiveMove != DefensiveMoveState.SlideTackle && distToCarrier < 4.2f && carrierToDef.Dot(carrierToGoal) > 0.15f)
                         {
-                            // Primary goal-side defender enters Jockeying move set
+                            // Primary goal-side defender enters Jockeying contain mode: close central angle and wait for carrier mistake
                             player.DefensiveMove = DefensiveMoveState.Jockeying;
                             player.DesiredFacing = -carrierToDef;
                             isJockeyingActive = true;
-                            float jockeySpeed = MathF.Min(player.Attributes.GetMaxSprintSpeed() * 0.58f, 4.0f);
-                            Vector2D shadowPos = Ball.Position + carrierToGoal * 0.45f;
-                            steeringForce += Steering.Arrive(player, shadowPos, jockeySpeed, slowingRadius: 0.6f);
+                            float jockeySpeed = MathF.Min(player.Attributes.GetMaxSprintSpeed() * 0.72f, 5.0f);
+                            Vector2D perpG = new Vector2D(-carrierToGoal.Y, carrierToGoal.X);
+                            float showOutsideSign = (MathF.Abs(Ball.Owner.Position.Y) > 4.0f)
+                                ? -MathF.Sign(Ball.Owner.Position.Y) * MathF.Sign(perpG.Y == 0f ? 1f : perpG.Y)
+                                : 0f;
+                            Vector2D shadowPos = Ball.Owner.Position + carrierToGoal * 0.95f + perpG * (showOutsideSign * 0.25f);
+                            steeringForce += Steering.Arrive(player, shadowPos, jockeySpeed, slowingRadius: 0.50f);
                         }
                         else if (distToCarrier >= 0.90f && distToCarrier <= 2.05f && player.ActionCooldown <= 0f
                             && player.DefensiveMove != DefensiveMoveState.SlideTackle
@@ -1173,6 +1227,7 @@ namespace Futgol.Engine.Core
                 }
 
                 player.ApplyForce(steeringForce);
+                player.UpdateHeadGaze(Ball.Position, dt);
             }
         }
 
@@ -1419,7 +1474,20 @@ namespace Futgol.Engine.Core
                 _pendingOffside = OffsideChecker.CheckPassInstant(crosser, decision.TargetPlayer, oppTeam, Ball.Position, (crosser.TeamId == 0) ? HomeTeam : AwayTeam);
             }
 
-            Vector2D idealCrossDir = (decision.TargetPosition - crosser.Position).Normalized();
+            Vector2D rawCrossDelta = decision.TargetPosition - crosser.Position;
+            float crossDist = MathF.Max(1.0f, rawCrossDelta.Length());
+            Vector2D directCrossDir = rawCrossDelta / crossDist;
+            // Compensate aim vector for aerodynamic Magnus curl during flight so whipped/lofted crosses bend ONTO the target instead of drifting wide
+            Vector2D compensatedTarget = decision.TargetPosition;
+            if (MathF.Abs(decision.Spin) > 0.1f && decision.Power > 5.0f)
+            {
+                float estFlight = MathUtils.Clamp(crossDist / (decision.Power * 0.79f), 0.35f, 2.2f);
+                // Spin decays at 0.982^tick (~0.48 effective average) while speed averages ~0.79x initial launch
+                float lateralCurlOffset = 0.5f * decision.Spin * (decision.Power * 0.79f) * Ball.MagnusCoeff * 0.135f * 0.55f * estFlight * estFlight;
+                Vector2D perpDir = new Vector2D(-directCrossDir.Y, directCrossDir.X);
+                compensatedTarget = decision.TargetPosition - perpDir * lateralCurlOffset;
+            }
+            Vector2D idealCrossDir = (compensatedTarget - crosser.Position).Normalized();
             float crossErrRad = ComputeKickAngularErrorRad(
                 crosser, oppTeam, idealCrossDir, decision.Power, crosser.Attributes.Crossing,
                 settledHoldTime, baseFloorRad: 0.008f, skillSpreadRad: 0.036f, spin: decision.Spin);
@@ -1578,7 +1646,7 @@ namespace Futgol.Engine.Core
 
         public void ExecutePanicClearance(Player defender, Team carrierTeam, Ball ball, System.Random rng)
         {
-            float attDir = (carrierTeam.TeamId == 0) ? 1.0f : -1.0f;
+            float attDir = carrierTeam.AttackDirection;
             float touchlineY = (defender.Position.Y >= 0f) ? 27.5f : -27.5f;
             Vector2D targetPos = new Vector2D(defender.Position.X + attDir * 35.0f, touchlineY);
             Vector2D clearDir = (targetPos - defender.Position).Normalized();

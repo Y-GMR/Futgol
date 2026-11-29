@@ -301,18 +301,24 @@ namespace Futgol.Engine.AI
                 return; // Runner is too tightly marked (< 1.50m)
             }
 
-            // Through-balls are driven and weighted â€” arrival synchronized with runner sprint
+            // Through-balls are driven and weighted — arrival synchronized with runner stride & controllable arrival pace
             float runnerDist = teammate.Position.DistanceTo(target);
-            float runnerSpeed = MathF.Max(6.0f, teammate.Attributes.GetMaxSprintSpeed());
-            float t_runner = (runnerDist / runnerSpeed) + 0.12f;
+            float runnerMaxSpd = MathF.Max(6.0f, teammate.Attributes.GetMaxSprintSpeed());
+            float t_runner = (runnerDist / runnerMaxSpd) + 0.12f;
             float N = MathF.Max(1f, t_runner / 0.02f);
-            float geomSum = 1.666667f * (1.0f - MathF.Pow(Ball.GroundFriction, N));
-            float idealPassSpeed = passDist / MathF.Max(0.1f, geomSum);
-            float passPower = (carrier.Attributes.Passing >= 80f && carrier.Attributes.Vision >= 80f)
-                ? idealPassSpeed
-                : MathF.Max(idealPassSpeed, (passDist / MathF.Max(0.6f, t_runner)) * 1.12f);
-            float maxPassSpeed = MathF.Min(30.0f, carrier.Attributes.GetMaxPassSpeed());
-            float passSpeed = MathUtils.Clamp(passPower, 13.0f, maxPassSpeed);
+            float frictionDecayAtArrival = MathF.Pow(Ball.GroundFriction, N);
+            float geomSum = 1.666667f * (1.0f - frictionDecayAtArrival);
+            float idealPassSpeed = passDist / MathF.Max(0.15f, geomSum);
+            // Weight ball so arrival velocity remains controllable (no frictionless * 1.12 blast past receiver)
+            float maxControllableArrivalSpd = MathF.Max(13.8f, runnerMaxSpd + 5.0f);
+            float maxSpeedForControl = maxControllableArrivalSpd / MathF.Max(0.22f, frictionDecayAtArrival);
+            float skillWeightFactor = (carrier.Attributes.Passing >= 80f && carrier.Attributes.Vision >= 80f)
+                ? 1.0f
+                : 1.035f;
+            float weightedSpeed = MathF.Min(idealPassSpeed * skillWeightFactor, maxSpeedForControl);
+            float minPassSpeed = MathUtils.Clamp(passDist * 0.72f + 2.5f, 8.0f, 12.0f);
+            float maxPassSpeed = MathF.Min(28.0f, carrier.Attributes.GetMaxPassSpeed());
+            float passSpeed = MathUtils.Clamp(weightedSpeed, minPassSpeed, maxPassSpeed);
 
             // 1. Through-Ball Corridor Clearance & Dynamic Arrival Check
             bool laneClear = true;

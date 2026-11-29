@@ -21,7 +21,7 @@ namespace Futgol.Engine.Core
                 return false;
             }
 
-            int ownGoalSide = (gk.TeamId == 0) ? -1 : 1;
+            int ownGoalSide = (gk.AttackDirection != 0) ? -gk.AttackDirection : ((gk.TeamId == 0) ? -1 : 1);
             bool insideOwnBox = PitchDimensions.IsInsidePenaltyArea(gk.Position, ownGoalSide)
                 && MathF.Abs(gk.Position.X) >= 36.1f
                 && MathF.Abs(gk.Position.Y) <= 20.10f;
@@ -123,6 +123,14 @@ namespace Futgol.Engine.Core
                 {
                     var player = _allPlayers[i];
                     if (player.IsUnavailable || player.BallControlCooldown > 0f || player.GkStance == GoalkeeperStance.Prone || player.ProneRecoveryTimer > 0f) continue;
+                    Team tmTeam = (player.TeamId == 0) ? HomeTeam : AwayTeam;
+                    var teamGk = tmTeam.Goalkeeper;
+                    if (player.Role != PlayerRole.GK && teamGk != null && teamGk.IsClaimingBoxBall
+                        && PitchDimensions.IsInsidePenaltyArea(Ball.Position, -tmTeam.AttackDirection)
+                        && teamGk.Position.DistanceSquaredTo(Ball.Position) <= 81.0f)
+                    {
+                        continue; // Keeper's ball: teammates yield the aerial challenge inside the box
+                    }
 
                     float distSq = player.Position.DistanceSquaredTo(Ball.Position);
                     if (distSq < 25.0f) // 5.0m radius around aerial landing
@@ -256,15 +264,27 @@ namespace Futgol.Engine.Core
                     else
                     {
                         // Check if player can cushion/control the aerial ball down to feet or nod to a teammate.
-                        // Outfielders can only cushion chest-high or lower balls directly onto feet; anything higher must be headed down first.
+                        // Unpressured / first-to-ball / shielding players let descending mid-height balls drop to chest height instead of heading blindly.
                         Team gkOppTeam = (player.TeamId == 0) ? AwayTeam : HomeTeam;
                         bool gkCatchesAerial = (player.Role == PlayerRole.GK)
                             && CanGoalkeeperHandleBall(player, Ball, gkOppTeam, out bool aerialStress)
                             && (Ball.LastTouchTeamId != player.TeamId || aerialStress || Ball.IsDeflectionOrHeader);
                         float maxCushionHeight = gkCatchesAerial ? 2.55f : MathF.Min(1.72f, (player.HeightCm / 100.0f) * 0.94f);
+                        bool hasClearAdvantageOrShield = !hasOpponentNearby || player.IsShielding || contesters.Count == 1;
+                        if (!gkCatchesAerial && Ball.Height > maxCushionHeight && Ball.Height <= 2.20f
+                            && Ball.VerticalVelocity < -0.6f && hasClearAdvantageOrShield)
+                        {
+                            // Wait ~0.08s for ball to descend into chest-control window instead of prematurely heading away
+                            return;
+                        }
                         bool heightAllowsCushion = Ball.Height <= maxCushionHeight;
                         bool canCushion = heightAllowsCushion
-                            && ((_consecutiveAerialHeaders >= 1) || !hasOpponentNearby || (player.Attributes.BallControl > 60 && (float)Rng.NextDouble() < (player.Attributes.Composure / 120.0f)));
+                            && (gkCatchesAerial
+                                || _consecutiveAerialHeaders >= 1
+                                || !hasOpponentNearby
+                                || contesters.Count == 1
+                                || player.IsShielding
+                                || (player.Attributes.BallControl >= 55f && (float)Rng.NextDouble() < (player.Attributes.Composure / 105.0f)));
 
                         if (canCushion)
                         {
@@ -308,6 +328,7 @@ namespace Futgol.Engine.Core
                             player.DribblePace = (player.IsSprintLatched || Ball.IsThroughBall) ? DribblePaceState.SprintBurst : DribblePaceState.Cruising;
                             player.Facing = new Vector2D(attackDir, 0f);
                             player.DribbleTouchOffset = player.Facing * Ball.PhysicalContactRadius;
+                            player.DesiredTouchOffset = player.DribbleTouchOffset;
                             Ball.Position = player.Position + player.DribbleTouchOffset;
                             Ball.Velocity = player.Velocity;
 
@@ -405,7 +426,8 @@ namespace Futgol.Engine.Core
             if (_isShotInFlight && Ball.Owner == null && Ball.Height < 1.4f)
             {
                 int shooterTeamId = Ball.LastTouchTeamId;
-                Vector2D targetGoal = (shooterTeamId == 0) ? PitchDimensions.AwayGoalCenter : PitchDimensions.HomeGoalCenter;
+                Team shooterTeam = (shooterTeamId == 0) ? HomeTeam : AwayTeam;
+                Vector2D targetGoal = (shooterTeam.AttackDirection > 0) ? PitchDimensions.AwayGoalCenter : PitchDimensions.HomeGoalCenter;
                 Vector2D prevBallPos = Ball.Position - Ball.Velocity * dt;
 
                 for (int i = 0; i < 22; i++)
@@ -458,7 +480,7 @@ namespace Futgol.Engine.Core
             // 4. GROUND BALL CONTESTS & PHYSICAL 50-50 DUELS
             if (Ball.Height > 1.35f) return;
 
-            if (Ball.Owner != null && Ball.Owner.DribblePace == DribblePaceState.SprintBurst && Ball.Owner.ChallengeCooldown <= 0f)
+            if (Ball.Owner != null && Ball.Owner.DribblePace == DribblePaceState.SprintBurst && Ball.Owner.ChallengeCooldown <= 0f && !(Ball.Owner.Role == PlayerRole.GK && Ball.Owner.GkHoldingInHands))
             {
                 var carrier = Ball.Owner;
                 float distToCarrier = Ball.Position.DistanceTo(carrier.Position);
@@ -478,6 +500,7 @@ namespace Futgol.Engine.Core
                             p.ChallengeCooldown = 1.55f;
                             p.DribblePace = DribblePaceState.Cruising;
                             p.DribbleTouchOffset = p.Facing * Ball.PhysicalContactRadius;
+                            p.DesiredTouchOffset = p.DribbleTouchOffset;
                             p.ActionCooldown = 0.20f;
                             carrier.BallControlCooldown = 0.45f;
                             carrier.BodyBalance = MathF.Max(0.20f, carrier.BodyBalance - 0.25f);
@@ -508,6 +531,14 @@ namespace Futgol.Engine.Core
                 {
                     var player = _allPlayers[i];
                     if (player.IsUnavailable || player.BallControlCooldown > 0f || player.GkStance == GoalkeeperStance.Prone || player.ProneRecoveryTimer > 0f) continue;
+                    Team tmTeam = (player.TeamId == 0) ? HomeTeam : AwayTeam;
+                    var teamGk = tmTeam.Goalkeeper;
+                    if (player.Role != PlayerRole.GK && teamGk != null && teamGk.IsClaimingBoxBall
+                        && PitchDimensions.IsInsidePenaltyArea(Ball.Position, -tmTeam.AttackDirection)
+                        && teamGk.Position.DistanceSquaredTo(Ball.Position) <= 81.0f)
+                    {
+                        continue; // Keeper's ball: teammates yield the aerial challenge inside the box
+                    }
                     if (_isShotInFlight && Ball.Velocity.LengthSquared() > 16.0f) continue;
                     if (_isShotInFlight && player.TeamId == Ball.LastTouchTeamId && Ball.Velocity.LengthSquared() > 2.0f) continue;
                     if (_pendingPasser != null && player.Position.DistanceSquaredTo(_pendingPasser.Position) < 2.25f && player.TeamId == _pendingPasser.TeamId) continue;
@@ -619,6 +650,7 @@ namespace Futgol.Engine.Core
                         player.ActionCooldown = 0.12f;
                         player.PlannedHoldDuration = 0.25f;
                         player.DribbleTouchOffset = player.Facing * Ball.PhysicalContactRadius;
+                        player.DesiredTouchOffset = player.DribbleTouchOffset;
 
                         // Push losing contesters away physically so they do not stack on top of the trap winner
                         for (int c = 0; c < groundContesters.Count; c++)
@@ -815,11 +847,13 @@ namespace Futgol.Engine.Core
                             offset = offset.Normalized() * Ball.PhysicalContactRadius;
                         }
                         player.DribbleTouchOffset = offset;
+                        player.DesiredTouchOffset = offset;
                         Ball.Position = player.Position + offset;
                     }
                     else
                     {
                         player.DribbleTouchOffset = forwardTouchDir * Ball.PhysicalContactRadius;
+                        player.DesiredTouchOffset = player.DribbleTouchOffset;
                         Ball.Position = player.Position + player.Facing * Ball.PhysicalContactRadius;
                     }
                     Ball.Velocity = player.Velocity;
@@ -1185,7 +1219,8 @@ namespace Futgol.Engine.Core
                 if (player.IsUnavailable) continue;
                 if (player == Ball.LastToucher || player == _pendingPasser || player == Ball.IntendedReceiver || player == _pendingReceiver) continue;
                 if (!_isShotInFlight && player.TeamId == Ball.LastTouchTeamId) continue;
-                if (player.Role == PlayerRole.GK && Ball.Position.DistanceSquaredTo(new Vector2D((player.TeamId == 0 ? -1 : 1) * PitchDimensions.HalfLength, 0f)) < 256.0f) continue;
+                int gkOwnSide = (player.AttackDirection != 0) ? -player.AttackDirection : ((player.TeamId == 0) ? -1 : 1);
+                if (player.Role == PlayerRole.GK && Ball.Position.DistanceSquaredTo(new Vector2D(gkOwnSide * PitchDimensions.HalfLength, 0f)) < 256.0f) continue;
 
                 // Continuous Swept Collision against physical player body cylinder
                 float distToSegmentSq = MathUtils.DistanceSquaredPointToSegment(player.Position, ballPrevPos, Ball.Position, out Vector2D closestPointOnSegment);
@@ -1257,7 +1292,7 @@ namespace Futgol.Engine.Core
                 Player? gk = team.Goalkeeper;
                 if (gk == null || gk.GkHoldingInHands || gk.GkStance == GoalkeeperStance.Diving || gk.GkStance == GoalkeeperStance.Prone) continue;
 
-                int ownGoalSide = (team.TeamId == 0) ? -1 : 1;
+                int ownGoalSide = -team.AttackDirection;
                 Vector2D myGoalCenter = (ownGoalSide < 0) ? PitchDimensions.HomeGoalCenter : PitchDimensions.AwayGoalCenter;
 
                 float ballDistToGoal = Ball.Position.DistanceTo(myGoalCenter);
@@ -1327,7 +1362,7 @@ namespace Futgol.Engine.Core
                     continue; // Grounded GK cannot perform active saves
                 }
 
-                int ownGoalSide = (team.TeamId == 0) ? -1 : 1;
+                int ownGoalSide = -team.AttackDirection;
                 Vector2D ownGoal = (ownGoalSide < 0) ? PitchDimensions.HomeGoalCenter : PitchDimensions.AwayGoalCenter;
 
                 // Non-shot path: GK may catch enemy-touched balls or high-stress box balls inside own 18-yard penalty area (IFAB Law 12)

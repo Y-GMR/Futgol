@@ -159,21 +159,26 @@ namespace Futgol.Engine.Rules
     {
         public static bool CheckGoal(Ball ball, out int scoringTeamId)
         {
+            return CheckGoal(ball, 1, -1, out scoringTeamId);
+        }
+
+        public static bool CheckGoal(Ball ball, int homeAttackDirection, int awayAttackDirection, out int scoringTeamId)
+        {
             scoringTeamId = -1;
 
             if (ball.Height > PitchDimensions.GoalHeight) return false;
 
-            // Check Away Goal (X >= 52.5m, Home team scores if direction is +1)
+            // Check East Goal (+X >= 52.5m): whichever team attacks +1 scores here
             if (ball.Position.X >= PitchDimensions.HalfLength && MathF.Abs(ball.Position.Y) <= PitchDimensions.GoalHalfWidth)
             {
-                scoringTeamId = 0; // Home team scores into Away goal
+                scoringTeamId = (homeAttackDirection > 0) ? 0 : 1;
                 return true;
             }
 
-            // Check Home Goal (X <= -52.5m, Away team scores if direction is -1)
+            // Check West Goal (-X <= -52.5m): whichever team attacks -1 scores here
             if (ball.Position.X <= -PitchDimensions.HalfLength && MathF.Abs(ball.Position.Y) <= PitchDimensions.GoalHalfWidth)
             {
-                scoringTeamId = 1; // Away team scores into Home goal
+                scoringTeamId = (awayAttackDirection < 0) ? 1 : 0;
                 return true;
             }
 
@@ -181,6 +186,11 @@ namespace Futgol.Engine.Rules
         }
 
         public static bool CheckOutOfBounds(Ball ball, out MatchEventType restartType, out Vector2D restartPos, out int restartTeamId)
+        {
+            return CheckOutOfBounds(ball, 1, -1, out restartType, out restartPos, out restartTeamId);
+        }
+
+        public static bool CheckOutOfBounds(Ball ball, int homeAttackDirection, int awayAttackDirection, out MatchEventType restartType, out Vector2D restartPos, out int restartTeamId)
         {
             restartType = MatchEventType.ThrowIn;
             restartPos = Vector2D.Zero;
@@ -199,16 +209,18 @@ namespace Futgol.Engine.Rules
             // Check Goal Lines (end lines)
             if (MathF.Abs(ball.Position.X) > PitchDimensions.HalfLength)
             {
-                // Is it on Home side or Away side?
-                bool isHomeEnd = ball.Position.X < 0;
-                int defendingTeamId = isHomeEnd ? 0 : 1;
+                bool isWestEnd = ball.Position.X < 0;
+                // Team defending the West (-X) end has AttackDirection > 0; team defending East (+X) end has AttackDirection < 0.
+                int defendingTeamId = isWestEnd
+                    ? ((homeAttackDirection > 0) ? 0 : 1)
+                    : ((homeAttackDirection < 0) ? 0 : 1);
 
                 if (ball.LastTouchTeamId == defendingTeamId)
                 {
                     // Corner Kick for attacking team
                     restartType = MatchEventType.CornerKick;
                     restartTeamId = (defendingTeamId == 0) ? 1 : 0;
-                    float cornerX = isHomeEnd ? -PitchDimensions.HalfLength : PitchDimensions.HalfLength;
+                    float cornerX = isWestEnd ? -PitchDimensions.HalfLength : PitchDimensions.HalfLength;
                     float cornerY = (ball.Position.Y > 0) ? PitchDimensions.HalfWidth : -PitchDimensions.HalfWidth;
                     restartPos = new Vector2D(cornerX, cornerY);
                 }
@@ -217,7 +229,7 @@ namespace Futgol.Engine.Rules
                     // Goal Kick for defending team
                     restartType = MatchEventType.GoalKick;
                     restartTeamId = defendingTeamId;
-                    float goalKickX = isHomeEnd ? -PitchDimensions.HalfLength + PitchDimensions.GoalAreaLength : PitchDimensions.HalfLength - PitchDimensions.GoalAreaLength;
+                    float goalKickX = isWestEnd ? -PitchDimensions.HalfLength + PitchDimensions.GoalAreaLength : PitchDimensions.HalfLength - PitchDimensions.GoalAreaLength;
                     restartPos = new Vector2D(goalKickX, (ball.Position.Y > 0) ? 5.0f : -5.0f);
                 }
                 return true;

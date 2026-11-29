@@ -1177,7 +1177,7 @@ namespace Futgol.Engine.Core
         {
             cardReason = string.Empty;
             Team defTeam = (tackler.TeamId == 0) ? HomeTeam : AwayTeam;
-            int defGoalSide = (tackler.TeamId == 0) ? -1 : 1;
+            int defGoalSide = -defTeam.AttackDirection;
             Vector2D defGoalCenter = (defGoalSide < 0) ? PitchDimensions.HomeGoalCenter : PitchDimensions.AwayGoalCenter;
 
             Vector2D foulSpot = fouledPlayer.Position;
@@ -1322,7 +1322,8 @@ namespace Futgol.Engine.Core
             tackler.BallControlCooldown = 1.20f;
 
             // IFAB Law 14: Foul committed by defending player inside their own 18-yard penalty area awards a Penalty Kick
-            int defGoalSide = (tackler.TeamId == 0) ? -1 : 1;
+            Team foulDefTeam = (tackler.TeamId == 0) ? HomeTeam : AwayTeam;
+            int defGoalSide = -foulDefTeam.AttackDirection;
             bool isPenaltyBoxFoul = (defGoalSide < 0 ? foulSpot.X <= -PitchDimensions.HalfLength + 16.5f : foulSpot.X >= PitchDimensions.HalfLength - 16.5f)
                                     && MathF.Abs(foulSpot.Y) <= 20.16f;
 
@@ -1467,12 +1468,14 @@ namespace Futgol.Engine.Core
         private void HandleDroppedBallRestart(Vector2D spot, int preferredTeamId, string? customReason = null)
         {
             Vector2D clampedSpot = PitchDimensions.ClampToPitch(spot, 1.0f);
-            bool inHomeBox = PitchDimensions.IsInsidePenaltyArea(clampedSpot, -1);
-            bool inAwayBox = PitchDimensions.IsInsidePenaltyArea(clampedSpot, 1);
-            int awardTeamId = inHomeBox ? 0 : (inAwayBox ? 1 : (preferredTeamId == 0 || preferredTeamId == 1 ? preferredTeamId : 0));
+            bool inWestBox = PitchDimensions.IsInsidePenaltyArea(clampedSpot, -1);
+            bool inEastBox = PitchDimensions.IsInsidePenaltyArea(clampedSpot, 1);
+            int westDefTeamId = (HomeTeam.AttackDirection > 0) ? 0 : 1;
+            int eastDefTeamId = 1 - westDefTeamId;
+            int awardTeamId = inWestBox ? westDefTeamId : (inEastBox ? eastDefTeamId : (preferredTeamId == 0 || preferredTeamId == 1 ? preferredTeamId : 0));
 
             HandleSetPieceRestart(clampedSpot, awardTeamId, "DROPPED_BALL");
-            if ((inHomeBox || inAwayBox))
+            if ((inWestBox || inEastBox))
             {
                 Team boxTeam = (awardTeamId == 0) ? HomeTeam : AwayTeam;
                 if (boxTeam.Goalkeeper != null)

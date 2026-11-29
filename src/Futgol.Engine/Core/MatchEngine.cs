@@ -508,7 +508,8 @@ namespace Futgol.Engine.Core
                     ClearDeadBallSprintState(p);
                     if (p.Role == PlayerRole.GK)
                     {
-                        float gkSideX = (p.TeamId == 0) ? (-PitchDimensions.HalfLength + 2.5f) : (PitchDimensions.HalfLength - 2.5f);
+                        Team pTeam = (p.TeamId == 0) ? HomeTeam : AwayTeam;
+                        float gkSideX = (-pTeam.AttackDirection * PitchDimensions.HalfLength) + (pTeam.AttackDirection * 2.5f);
                         Vector2D gkAnchor = new Vector2D(gkSideX, 0f);
                         float gkDist = p.Position.DistanceTo(gkAnchor);
                         float gkSpeed = gkDist > 5.0f ? 6.5f : 2.5f;
@@ -571,7 +572,7 @@ namespace Futgol.Engine.Core
 
                     if (p.Role == PlayerRole.GK)
                     {
-                        float gkSideX = (p.TeamId == 0) ? (-PitchDimensions.HalfLength + 2.5f) : (PitchDimensions.HalfLength - 2.5f);
+                        float gkSideX = (-pAttackDir * PitchDimensions.HalfLength) + (pAttackDir * 2.5f);
                         targetPos = new Vector2D(gkSideX, 0f);
                     }
                     else if (p == kickingStriker)
@@ -726,7 +727,10 @@ namespace Futgol.Engine.Core
                     {
                         var tm = awardTeam.Players[i];
                         if (tm == taker || tm.Role == PlayerRole.GK || tm.IsUnavailable) continue;
-                        float d = tm.Position.DistanceTo(_restartPos);
+                        float rawDist = tm.Position.DistanceTo(_restartPos);
+                        // For throw-ins, prefer teammates whose tactical flank matches the touchline so opposite wingers aren't dragged across the pitch
+                        float sameFlankBias = (isThrowIn && _restartPos.Y * tm.HomePosition.Y > 0.5f) ? -6.5f : 0f;
+                        float d = rawDist + sameFlankBias;
                         if (d < minD1)
                         {
                             minD3 = minD2; checkTeammate3 = checkTeammate2;
@@ -845,17 +849,18 @@ namespace Futgol.Engine.Core
                             // Balanced Full-Pitch Goal Kick Spread (Law 16): always presents BOTH short build-out outlets AND wide/forward long targets!
                             if (p.Role == PlayerRole.CB)
                             {
-                                float side = (p.Number % 2 == 0) ? 14.5f : -14.5f;
+                                float side = (p.HomePosition.Y >= 0f) ? 14.5f : -14.5f;
                                 targetPos = ownGoalCenter + new Vector2D(awardTeam.AttackDirection * 10.5f, side);
                             }
                             else if (p.Role == PlayerRole.LB || p.Role == PlayerRole.RB)
                             {
-                                float side = (p.Role == PlayerRole.RB) ? 21.5f : -21.5f;
+                                float side = ((p.Role == PlayerRole.RB) ? 21.5f : -21.5f) * awardTeam.AttackDirection;
                                 targetPos = ownGoalCenter + new Vector2D(awardTeam.AttackDirection * 27.0f, side);
                             }
                             else if (p.Role == PlayerRole.DM)
                             {
-                                targetPos = ownGoalCenter + new Vector2D(awardTeam.AttackDirection * 18.5f, (p.Number % 2 == 0 ? 4.5f : -4.5f));
+                                float dmSide = (p.HomePosition.Y >= 0f) ? 4.5f : -4.5f;
+                                targetPos = ownGoalCenter + new Vector2D(awardTeam.AttackDirection * 18.5f, dmSide);
                             }
                             else if (p.Role == PlayerRole.CM)
                             {
@@ -868,7 +873,7 @@ namespace Futgol.Engine.Core
                             }
                             else if (p.Role == PlayerRole.LW || p.Role == PlayerRole.RW || p.Role == PlayerRole.LM || p.Role == PlayerRole.RM)
                             {
-                                float wingSide = (p.Role == PlayerRole.RW || p.Role == PlayerRole.RM) ? 19.5f : -19.5f;
+                                float wingSide = ((p.Role == PlayerRole.RW || p.Role == PlayerRole.RM) ? 19.5f : -19.5f) * awardTeam.AttackDirection;
                                 targetPos = new Vector2D(awardTeam.AttackDirection * 2.0f, wingSide);
                             }
                             else if (p.Role == PlayerRole.ST)
@@ -1416,7 +1421,7 @@ namespace Futgol.Engine.Core
             HandleGoalkeeperSaves(dt);
 
             // Goal check
-            if (MatchRules.CheckGoal(Ball, out int scoringTeamId))
+            if (MatchRules.CheckGoal(Ball, HomeTeam.AttackDirection, AwayTeam.AttackDirection, out int scoringTeamId))
             {
                 for (int i = 0; i < 22; i++)
                 {
@@ -1427,7 +1432,7 @@ namespace Futgol.Engine.Core
             }
 
             // Out of bounds check
-            if (MatchRules.CheckOutOfBounds(Ball, out MatchEventType restartType, out Vector2D restartPos, out int restartTeamId))
+            if (MatchRules.CheckOutOfBounds(Ball, HomeTeam.AttackDirection, AwayTeam.AttackDirection, out MatchEventType restartType, out Vector2D restartPos, out int restartTeamId))
             {
                 for (int i = 0; i < 22; i++)
                 {
@@ -1690,7 +1695,12 @@ namespace Futgol.Engine.Core
             for (int i = 0; i < 22; i++)
             {
                 _allPlayers[i].ApplyHalfTimeRecovery();
+                _allPlayers[i].HomePosition = Vector2D.Zero;
             }
+
+            // IFAB Law 8: Teams change ends and attack opposite goals for the second half
+            HomeTeam.AttackDirection = -HomeTeam.AttackDirection;
+            AwayTeam.AttackDirection = -AwayTeam.AttackDirection;
 
             HomeTeam.Formation.ApplyTacticalAnchors(HomeTeam, Vector2D.Zero, false);
             AwayTeam.Formation.ApplyTacticalAnchors(AwayTeam, Vector2D.Zero, true);
@@ -1700,17 +1710,27 @@ namespace Futgol.Engine.Core
                 var hp = HomeTeam.Players[i];
                 if (!hp.IsUnavailable)
                 {
-                    Vector2D hpos = (hp.Role == PlayerRole.GK) ? new Vector2D(-PitchDimensions.HalfLength + 2.5f, 0f) : hp.HomePosition;
-                    if (hp.Role != PlayerRole.GK && hpos.X > -0.5f) hpos = new Vector2D(-0.8f, hpos.Y);
-                    hp.Reset(hpos, Vector2D.UnitX);
+                    Vector2D hpos = (hp.Role == PlayerRole.GK)
+                        ? new Vector2D((-HomeTeam.AttackDirection * PitchDimensions.HalfLength) + (HomeTeam.AttackDirection * 2.5f), 0f)
+                        : hp.HomePosition;
+                    if (hp.Role != PlayerRole.GK && hpos.X * HomeTeam.AttackDirection > -0.5f)
+                    {
+                        hpos = new Vector2D(-HomeTeam.AttackDirection * 0.8f, hpos.Y);
+                    }
+                    hp.Reset(hpos, new Vector2D(HomeTeam.AttackDirection, 0f));
                 }
 
                 var ap = AwayTeam.Players[i];
                 if (!ap.IsUnavailable)
                 {
-                    Vector2D apos = (ap.Role == PlayerRole.GK) ? new Vector2D(PitchDimensions.HalfLength - 2.5f, 0f) : ap.HomePosition;
-                    if (ap.Role != PlayerRole.GK && apos.X < 0.5f) apos = new Vector2D(0.8f, apos.Y);
-                    ap.Reset(apos, -Vector2D.UnitX);
+                    Vector2D apos = (ap.Role == PlayerRole.GK)
+                        ? new Vector2D((-AwayTeam.AttackDirection * PitchDimensions.HalfLength) + (AwayTeam.AttackDirection * 2.5f), 0f)
+                        : ap.HomePosition;
+                    if (ap.Role != PlayerRole.GK && apos.X * AwayTeam.AttackDirection > -0.5f)
+                    {
+                        apos = new Vector2D(-AwayTeam.AttackDirection * 0.8f, apos.Y);
+                    }
+                    ap.Reset(apos, new Vector2D(AwayTeam.AttackDirection, 0f));
                 }
             }
 

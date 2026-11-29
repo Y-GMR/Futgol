@@ -58,6 +58,7 @@ namespace Futgol.Engine.Tactics
             {
                 var slot = Positions[i];
                 var player = team.Players[i];
+                player.AttackDirection = dir;
 
                 if (slot.Role == PlayerRole.GK)
                 {

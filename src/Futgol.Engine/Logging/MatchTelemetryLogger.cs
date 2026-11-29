@@ -571,7 +571,8 @@ namespace Futgol.Engine.Logging
                         RecordAnomaly(tick, time, AnomalyCategory.GoalkeeperViolation, AnomalySeverity.Violation, p,
                             $"Goalkeeper handling ball outside 18-yard box at ({p.Position.X:F1}m, {p.Position.Y:F1}m)", p.Position);
                     }
-                    if ((p.TeamId == 0 && p.Position.X > 5.0f) || (p.TeamId == 1 && p.Position.X < -5.0f))
+                    int gkAttDir = (p.AttackDirection != 0) ? p.AttackDirection : ((p.TeamId == 0) ? 1 : -1);
+                    if (p.Position.X * gkAttDir > 5.0f)
                     {
                         RecordAnomaly(tick, time, AnomalyCategory.GoalkeeperViolation, AnomalySeverity.Warning, p,
                             $"Goalkeeper wandered into opposing half at ({p.Position.X:F1}m, {p.Position.Y:F1}m)", p.Position);

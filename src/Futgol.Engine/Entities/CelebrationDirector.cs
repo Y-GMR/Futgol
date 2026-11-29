@@ -44,11 +44,10 @@ namespace Futgol.Engine.Entities
 
             if (isTrailingOrEqualizer)
             {
-                // Scorer retrieves the ball from the net and runs back toward center circle
-                ActiveType = CelebrationType.BallScoopAndSprint;
+                ActiveType = CelebrationType.CasualJog;
                 FocalPoint = Vector2D.Zero;
-                Duration = 3.0f;
-                CelebrationNarrative = $"#{scorer.Number} {scorer.Name} retrieves the ball from the net and jogs back for kickoff.";
+                Duration = 2.6f;
+                CelebrationNarrative = $"#{scorer.Number} {scorer.Name} jogs briskly back toward center circle for kickoff.";
             }
             else if (isLateGame && teamGoalDiff == 1)
             {
@@ -87,17 +86,9 @@ namespace Futgol.Engine.Entities
 
             if (distToFocal > 0.8f)
             {
-                float runSpeed = (ActiveType == CelebrationType.BallScoopAndSprint) ? 4.8f : 4.0f;
+                float runSpeed = 4.0f;
                 Scorer.ApplyForce(Steering.Arrive(Scorer, FocalPoint, runSpeed, slowingRadius: 2.0f));
                 Scorer.UpdateKinematics(dt);
-
-                if (ActiveType == CelebrationType.BallScoopAndSprint)
-                {
-                    // Ball is tucked under scorer's arm
-                    ball.Position = Scorer.Position + Scorer.Facing * 0.35f;
-                    ball.Height = 0.8f;
-                    ball.Velocity = Scorer.Velocity;
-                }
             }
             else
             {

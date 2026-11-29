@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-prealpha.4] - 2026-11-29
+
+### Fixed
+- **Goalkeeper Distribution & Box Claims (`UtilityAI`, `Player`, `MatchAiOrchestrator`, `MatchDuels`)**: Enforced Law 12 6-second hold patience (`5.8s` limit) when teammates are tightly marked, added launch-cone/lane clearance checks for ground passes and overhead throws, and added `"Keeper's Ball"` yield (`IsClaimingBoxBall`) so teammates clear box space instead of contesting GK claims.
+- **Defending Role Fundamentals (`TacticalMindEngine`, `MatchAiOrchestrator`)**: Rebuilt 1st Defender behavior around goal-side containment (`1.55m–1.95m` shadow biased inside) before committing tackles on exposed touches or box danger, damped CB touchline chasing, and prioritized passing-lane screening before man-marking.
+- **Half-Time End Swap & Set-Piece Mirroring (`MatchEngine`, `MatchRules`, `MatchRestarts`, `Formation`, `MatchTelemetryLogger`)**: Flipped `AttackDirection` at half-time across goals, out-of-bounds, and box logic; mirrored goal-kick and GK buildup flank offsets by `AttackDirection` and biased throw-in targets toward same-flank players.
+- **Through Balls, Crosses & Chest Control (`PassingEvaluator`, `UtilityAI`, `MatchAiOrchestrator`, `MatchDuels`)**: Removed frictionless through-ball overhit multipliers and added controllable arrival-speed caps, compensated wide lofted/whipped crosses for Magnus lateral curl and subcritical air drag, and enabled unpressured/shielding receivers to chest down descending balls (`<= 2.20m`) instead of heading away.
+- **Dribble Orbit, Turning, Touchlines, Vision & Celebrations (`Player`, `MatchAiOrchestrator`, `TacticalMindEngine`, `CelebrationDirector`)**: Replaced instant `DribbleTouchOffset` snaps with smooth circumferential ball-body orbiting (`11.0–15.5 rad/s`), added sharp-turn (`> 75 deg`) braking chop before re-accelerating, relaxed inner `0.5m` touchline walls to `-2.2m` runoff momentum, decoupled smooth neck-rate `HeadGazeDir`, and removed `BallScoopAndSprint` net-ball retrieval teleports.
+
 ## [0.1.0-prealpha.3] - 2026-11-29
 
 ### Changed

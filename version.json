@@ -1,7 +1,7 @@
 {
-  "version": "0.1.0-prealpha.4",
-  "releaseDate": "2026-11-29",
-  "changelog": "Fix GK distribution safety & 6s holds, Keeper's Ball box-claim yield, defender containment/lane coverage, AttackDirection-mirrored set pieces, half-time side swap, weighted through balls, Magnus/drag-compensated wide crosses, unpressured chest control, smooth ball-body orbit & tight 180-degree turns, touchline momentum, decoupled head gaze smoothing, and removal of net ball-retrieval teleports.",
+  "version": "0.1.0-prealpha.5",
+  "releaseDate": "2026-12-05",
+  "changelog": "Fix GK Law 12 respect & outside-box handball, boundary awareness, chest control & header targeting, cross box-lanes/ballistic tracking & empty-box winger recycles, offside anchors & recovery, anti-circling defense, in-stride kicking & pivot deadlock, GK high-line & balanced short/long distribution, box-line driving & higher-xG square passes, 11.5-15m getaway support, and zero-BurstStamina sprint lockout.",
   "downloadUrl": "https://github.com/Y-GMR/Futgol/releases/latest/download/Futgol-Visualizer-win-x64.zip",
   "sha256": ""
 }

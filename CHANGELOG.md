@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-prealpha.5] - 2026-12-05
+
+### Fixed
+- **Goalkeeper Laws, Distribution & High-Line Sweeping (`TacticalMindEngine`, `UtilityAI`, `MatchRestarts`, `MatchEngine`, `Player`)**: Enforced Law 12 opponent respect when GK holds the ball in hands, added outside-the-box GK handball fouls/sanctions, kept sweeper high-line support steady during harmless airborne/loose balls in the enemy half, and balanced short vs long open-play distribution and goal kicks without mid-block press bias.
+- **Offside Anchors & Recovery (`Formation`, `MatchEngine`, `TacticalMindEngine`)**: Clamped attacking `HomePosition` anchors behind the live opponent 2nd-last defender line during attacking possession, enabled urgent offside recovery during loose play and defensive turnovers, and widened attacker onside momentum buffers.
+- **Aerial Chest Control, Header Retention & Crosses (`MatchDuels`, `InterceptionSolver`, `TacticalMindEngine`, `UtilityAI`)**: Separated close physical challenges (`<= 2.35m`) from wider checks so unchallenged players cushion mid-height balls to chest/feet, ignored co-jumpers on header lane checks with crisp teammate pass speeds and 7-ray clearances, routed cross runners to near/far-post & cutback lanes tracking curved ballistic landings, prevented GK mis-rushes with landing-spot punches, and stopped forced empty-box winger crosses by pivoting to infield cuts or clean recycles.
+- **In-Stride Kicking, Pivot Deadlock & Boundary Awareness (`MatchAiOrchestrator`, `UtilityAI`)**: Removed `UtilityAI` per-tick physical `carrier.Facing` mutation that deadlocked backward/infield kick pivots, enabled moving players to kick off-axis in stride without dead-stopping, and added carrier boundary awareness to avoid unforced touchline/endline walk-outs.
+- **Defending, Box Penetration, Higher-xG Passing & Getaway Support (`TacticalMindEngine`, `UtilityAI`, `PassingEvaluator`)**: Upgraded 1st-defender containment to anchor goal-side hips and lead lateral cuts against circling, deferred premature 18-yard-line shots into closer drives/GK jukes when grass is open, added analytical `EstimateShotExpectedGoals` square-pass arbitration when a teammate has higher pass-adjusted xG, and added `11.5–15.0m` dual-supporter getaway outlets under close pressure without crowding or hijacking box runs.
+- **Burst Stamina Sprint Lockout (`Player`, `MatchAiOrchestrator`)**: Removed the sprint-state override that bypassed `BurstStamina == 0`, added `IsBurstExhausted` hysteresis (`<= 5.45 m/s` cap and `SprintBurst` downgrade until recovering `>= 15%`), and enabled sub-sprint aerobic striding (`<= 5.55 m/s`) to replenish burst reserves.
+
 ## [0.1.0-prealpha.4] - 2026-11-29
 
 ### Fixed

@@ -1469,8 +1469,8 @@ namespace Futgol.Engine.Core
 
             bool homeHasBall = (currentPossessionTeamId == 0);
             bool awayHasBall = (currentPossessionTeamId == 1);
-            HomeTeam.Formation.ApplyTacticalAnchors(HomeTeam, Ball.Position, homeHasBall);
-            AwayTeam.Formation.ApplyTacticalAnchors(AwayTeam, Ball.Position, awayHasBall);
+            HomeTeam.Formation.ApplyTacticalAnchors(HomeTeam, Ball.Position, homeHasBall, dt, AwayTeam);
+            AwayTeam.Formation.ApplyTacticalAnchors(AwayTeam, Ball.Position, awayHasBall, dt, HomeTeam);
 
             UpdateOpportunisticPassInterceptions();
             if (CheckClearIntentOffsideInFlight())
@@ -1498,6 +1498,23 @@ namespace Futgol.Engine.Core
             if (Ball.Owner != null && ownerPosBeforeKinematics.HasValue && !Ball.Owner.GkHoldingInHands && Ball.Owner.DribblePace != DribblePaceState.SprintBurst)
             {
                 Ball.Position += Ball.Owner.Position - ownerPosBeforeKinematics.Value;
+            }
+
+            for (int i = 0; i < 22; i++)
+            {
+                var gkCheck = _allPlayers[i];
+                if (gkCheck.Role != PlayerRole.GK || gkCheck.IsUnavailable) continue;
+                int gkBoxSide = (gkCheck.AttackDirection != 0) ? -gkCheck.AttackDirection : ((gkCheck.TeamId == 0) ? -1 : 1);
+                bool bodyOutsideBox = !PitchDimensions.IsInsidePenaltyArea(gkCheck.Position, gkBoxSide);
+                bool carriedBallOutside = gkCheck.GkHoldingInHands && Ball.Owner == gkCheck && !PitchDimensions.IsInsidePenaltyArea(Ball.Position, gkBoxSide)
+                    && (MathF.Abs(Ball.Position.X) < PitchDimensions.HalfLength - PitchDimensions.PenaltyAreaLength - 0.15f
+                        || MathF.Abs(Ball.Position.Y) > PitchDimensions.PenaltyAreaHalfWidth + 0.15f);
+                if (gkCheck.GkOutsideBoxHandballPending || (gkCheck.GkHoldingInHands && bodyOutsideBox) || carriedBallOutside)
+                {
+                    Vector2D spot = carriedBallOutside ? Ball.Position : gkCheck.Position;
+                    HandleGkHandballOutsideBox(gkCheck, spot);
+                    return;
+                }
             }
 
             HandleBallContests(dt);

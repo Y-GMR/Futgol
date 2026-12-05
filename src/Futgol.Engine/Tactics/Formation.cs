@@ -21,7 +21,7 @@ namespace Futgol.Engine.Tactics
         /// adjusting for ball position, attack direction, and possession state.
         /// When in offensive phase, the defensive line steps up to the halfway line (High Line).
         /// </summary>
-        public void ApplyTacticalAnchors(Team team, Vector2D ballPos, bool teamHasPossession, float dt = 0.02f)
+        public void ApplyTacticalAnchors(Team team, Vector2D ballPos, bool teamHasPossession, float dt = 0.02f, Team? oppTeam = null)
         {
             if (team.Players.Count < 11 || Positions.Count < 11) return;
 
@@ -29,6 +29,34 @@ namespace Futgol.Engine.Tactics
 
             int dir = team.AttackDirection; // +1 or -1
             float ballDepthInAttack = ballPos.X * dir; // positive when ball is in opponent's half
+
+            // Compute live opponent 2nd-last defender depth so attacking anchors stay strictly onside
+            float liveOnsideMaxDepth = PitchDimensions.HalfLength - 7.5f;
+            if (oppTeam != null && oppTeam.Players.Count > 0)
+            {
+                float deepestDepth = -999f;
+                float secondDeepestDepth = -999f;
+                for (int o = 0; o < oppTeam.Players.Count; o++)
+                {
+                    var op = oppTeam.Players[o];
+                    if (op.IsUnavailable) continue;
+                    float opDepth = op.Position.X * dir;
+                    if (opDepth > deepestDepth)
+                    {
+                        secondDeepestDepth = deepestDepth;
+                        deepestDepth = opDepth;
+                    }
+                    else if (opDepth > secondDeepestDepth)
+                    {
+                        secondDeepestDepth = opDepth;
+                    }
+                }
+                if (secondDeepestDepth > -900f)
+                {
+                    float legalLineDepth = MathF.Max(0f, MathF.Max(secondDeepestDepth, ballDepthInAttack));
+                    liveOnsideMaxDepth = MathF.Min(liveOnsideMaxDepth, MathF.Max(0f, legalLineDepth - 1.35f));
+                }
+            }
 
             // Width scaling (stretch wide in possession, structured compact defensive block when defending)
             bool isDefendingInOwnHalf = !teamHasPossession && (ballDepthInAttack < -2.0f || isKickoff);
@@ -169,12 +197,15 @@ namespace Futgol.Engine.Tactics
                     : ((slot.Role == PlayerRole.ST || slot.Role == PlayerRole.CB || slot.Role == PlayerRole.GK) ? 0.0f : ((slot.Role == PlayerRole.CM || slot.Role == PlayerRole.DM) ? 0.25f : 0.85f));
                 float worldY = (baseY * dir) + (lateralShift * roleLateralDamping);
 
-                // Restrain attackers from running offside in static anchors
-                if (teamHasPossession && (slot.Role == PlayerRole.ST || slot.Role == PlayerRole.LW || slot.Role == PlayerRole.RW))
+                // Restrain attackers from running offside in attacking static anchors once play advances into opp half
+                if (teamHasPossession && ballDepthInAttack > 2.5f && (slot.Role == PlayerRole.ST || slot.Role == PlayerRole.LW || slot.Role == PlayerRole.RW
+                    || slot.Role == PlayerRole.CAM || slot.Role == PlayerRole.RM || slot.Role == PlayerRole.LM))
                 {
-                    float maxAttackingX = (dir > 0) ? PitchDimensions.HalfLength - 7.5f : -PitchDimensions.HalfLength + 7.5f;
-                    if (dir > 0 && worldX > maxAttackingX) worldX = maxAttackingX;
-                    if (dir < 0 && worldX < maxAttackingX) worldX = maxAttackingX;
+                    float worldDepth = worldX * dir;
+                    if (worldDepth > liveOnsideMaxDepth)
+                    {
+                        worldX = liveOnsideMaxDepth * dir;
+                    }
                 }
 
                 Vector2D targetHome = PitchDimensions.ClampToPitch(new Vector2D(worldX, worldY), 2.0f);

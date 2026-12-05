@@ -23,6 +23,7 @@ namespace Futgol.Engine.Core
 
             int ownGoalSide = (gk.AttackDirection != 0) ? -gk.AttackDirection : ((gk.TeamId == 0) ? -1 : 1);
             bool insideOwnBox = PitchDimensions.IsInsidePenaltyArea(gk.Position, ownGoalSide)
+                && PitchDimensions.IsInsidePenaltyArea(ball.Position, ownGoalSide)
                 && MathF.Abs(gk.Position.X) >= 36.1f
                 && MathF.Abs(gk.Position.Y) <= 20.10f;
             if (!insideOwnBox)
@@ -196,14 +197,37 @@ namespace Futgol.Engine.Core
                     }
 
                     bool hasOpponentNearby = false;
+                    bool hasCloseContestingOpp = false;
+                    bool isInFrontOfAllOpponents = true;
+                    Vector2D toIncomingBall = (Ball.Velocity.LengthSquared() > 1.0f)
+                        ? -Ball.Velocity.Normalized()
+                        : ((Ball.Position - player.Position).LengthSquared() > 0.01f ? (Ball.Position - player.Position).Normalized() : player.Facing);
+                    float winnerBallDist = player.Position.DistanceTo(Ball.Position);
+
                     for (int c = 0; c < contesters.Count; c++)
                     {
-                        if (contesters[c].TeamId != player.TeamId)
+                        var other = contesters[c];
+                        if (other.TeamId != player.TeamId)
                         {
                             hasOpponentNearby = true;
-                            break;
+                            float oppBallDist = other.Position.DistanceTo(Ball.Position);
+                            Vector2D playerToOpp = other.Position - player.Position;
+                            float dOpp = playerToOpp.Length();
+                            if (oppBallDist <= 2.35f || dOpp <= 2.35f)
+                            {
+                                hasCloseContestingOpp = true;
+                                Vector2D playerToOppDir = (dOpp > 0.01f) ? (playerToOpp / dOpp) : Vector2D.Zero;
+                                float behindIncomingDot = (-playerToOppDir).Dot(toIncomingBall);
+                                float behindFacingDot = playerToOppDir.Dot(player.Facing);
+                                bool oppTrailing = (winnerBallDist + 0.12f <= oppBallDist) || behindIncomingDot > 0.18f || behindFacingDot < -0.22f;
+                                if (!oppTrailing)
+                                {
+                                    isInFrontOfAllOpponents = false;
+                                }
+                            }
                         }
                     }
+                    bool hasFrontControlAdvantage = !hasCloseContestingOpp || isInFrontOfAllOpponents;
                     bool isContestedDuel = hasOpponentNearby || (contesters.Count >= 2);
                     if (isContestedDuel)
                     {
@@ -212,13 +236,17 @@ namespace Futgol.Engine.Core
                     }
 
                     Team playerTeam = (player.TeamId == 0) ? HomeTeam : AwayTeam;
+                    Team duelOppTeam = (player.TeamId == 0) ? AwayTeam : HomeTeam;
                     int attackDir = playerTeam.AttackDirection;
                     Vector2D oppGoal = (attackDir > 0) ? PitchDimensions.AwayGoalCenter : PitchDimensions.HomeGoalCenter;
                     float distToGoalSq = player.Position.DistanceSquaredTo(oppGoal);
                     Vector2D toOppGoal = (oppGoal - player.Position).Normalized();
                     float facingGoal = player.Facing.Dot(toOppGoal);
 
-                    bool isAttackingHeader = (distToGoalSq < 130.0f) && facingGoal > 0.45f && player.ShotCooldown <= 0f && (player.Role == PlayerRole.ST || player.Role == PlayerRole.RW || player.Role == PlayerRole.LW);
+                    bool inOppPenaltyBox = PitchDimensions.IsInsidePenaltyArea(player.Position, attackDir);
+                    bool isAttackingHeader = player.Role != PlayerRole.GK
+                        && player.ShotCooldown <= 0f
+                        && ((inOppPenaltyBox && facingGoal > 0.08f) || (distToGoalSq < 210.0f && facingGoal > 0.30f));
 
                     if (isAttackingHeader)
                     {
@@ -232,16 +260,21 @@ namespace Futgol.Engine.Core
                         Ball.IntendedReceiver = null;
 
                         player.ShotCooldown = 2.0f;
-                        Vector2D headerDir = toOppGoal;
-                        float headerPower = 9.5f + (player.Attributes.Heading / 99f) * 4.5f;
-                        Ball.Height = 0.2f;
-                        Ball.Kick(headerDir, headerPower, 0f, player);
+                        // Head toward open corner of goal away from opposing GK
+                        float cornerY = (duelOppTeam.Goalkeeper != null && duelOppTeam.Goalkeeper.Position.Y > 0.3f) ? -2.4f : 2.4f;
+                        float headAccNorm = MathUtils.Clamp(player.Attributes.Heading / 99f, 0.3f, 1f);
+                        float aimScatter = ((float)Rng.NextDouble() * 2f - 1f) * (1.0f - headAccNorm) * 1.4f;
+                        Vector2D goalAimTarget = new Vector2D(oppGoal.X, MathUtils.Clamp(cornerY + aimScatter, -3.2f, 3.2f));
+                        Vector2D headerDir = (goalAimTarget - player.Position).Normalized();
+                        float headerPower = 10.5f + headAccNorm * 5.0f;
+                        Ball.Height = MathF.Min(Ball.Height, 1.55f);
+                        Ball.Kick(headerDir, headerPower, 0.25f, player);
                         _isShotInFlight = true;
 
                         player.ActionCooldown = 0.8f;
                         player.BallControlCooldown = 1.4f;
 
-                        float xg = 0.10f * (player.Attributes.Heading / 99f);
+                        float xg = MathUtils.Clamp(0.14f * headAccNorm * (inOppPenaltyBox ? 1.25f : 0.85f), 0.06f, 0.28f);
                         if (player.TeamId == 0)
                         {
                             Stats.HomeShots++;
@@ -254,37 +287,60 @@ namespace Futgol.Engine.Core
                         }
 
                         Log.Add(new MatchEvent(Clock.ElapsedSeconds, MatchEventType.ShotOnTarget, player.TeamId,
-                            $"HEADER! #{player.Number} {player.Name} ({player.Position.X:F1}m, {player.Position.Y:F1}m) leaps and heads cross towards goal ({oppGoal.X:F1}m, {oppGoal.Y:F1}m)! (xG: {xg:F2})", player.Position, player));
+                            $"HEADER! #{player.Number} {player.Name} ({player.Position.X:F1}m, {player.Position.Y:F1}m) leaps and heads cross towards goal ({goalAimTarget.X:F1}m, {goalAimTarget.Y:F1}m)! (xG: {xg:F2})", player.Position, player));
                         if (Logger.EnableActionLogging)
                         {
-                            Logger.LogAction(CurrentTick, Clock.ElapsedSeconds, player, "HEADER_SHOT", oppGoal, $"Leaping header from ({player.Position.X:F1}m, {player.Position.Y:F1}m)", xg);
+                            Logger.LogAction(CurrentTick, Clock.ElapsedSeconds, player, "HEADER_SHOT", goalAimTarget, $"Leaping header from ({player.Position.X:F1}m, {player.Position.Y:F1}m)", xg);
                         }
                         return;
                     }
                     else
                     {
                         // Check if player can cushion/control the aerial ball down to feet or nod to a teammate.
-                        // Unpressured / first-to-ball / shielding players let descending mid-height balls drop to chest height instead of heading blindly.
+                        // Unpressured / front-position / shielding players let descending mid-height balls drop to chest height instead of heading blindly.
                         Team gkOppTeam = (player.TeamId == 0) ? AwayTeam : HomeTeam;
+                        bool aerialStress = false;
                         bool gkCatchesAerial = (player.Role == PlayerRole.GK)
-                            && CanGoalkeeperHandleBall(player, Ball, gkOppTeam, out bool aerialStress)
+                            && CanGoalkeeperHandleBall(player, Ball, gkOppTeam, out aerialStress)
                             && (Ball.LastTouchTeamId != player.TeamId || aerialStress || Ball.IsDeflectionOrHeader);
-                        float maxCushionHeight = gkCatchesAerial ? 2.55f : MathF.Min(1.72f, (player.HeightCm / 100.0f) * 0.94f);
-                        bool hasClearAdvantageOrShield = !hasOpponentNearby || player.IsShielding || contesters.Count == 1;
-                        if (!gkCatchesAerial && Ball.Height > maxCushionHeight && Ball.Height <= 2.20f
-                            && Ball.VerticalVelocity < -0.6f && hasClearAdvantageOrShield)
+                        float maxCushionHeight = gkCatchesAerial ? 2.55f : MathF.Min(1.78f, (player.HeightCm / 100.0f) * 0.96f);
+                        bool hasClearAdvantageOrShield = hasFrontControlAdvantage || player.IsShielding || contesters.Count == 1;
+                        float waitVerticalThreshold = !hasCloseContestingOpp ? 0.6f : -0.45f;
+                        if (!gkCatchesAerial && Ball.Height > maxCushionHeight && Ball.Height <= 2.22f
+                            && Ball.VerticalVelocity <= waitVerticalThreshold && hasClearAdvantageOrShield)
                         {
-                            // Wait ~0.08s for ball to descend into chest-control window instead of prematurely heading away
+                            // Wait ~0.08-0.14s for descending ball to enter chest-control window when player holds control
                             return;
                         }
                         bool heightAllowsCushion = Ball.Height <= maxCushionHeight;
                         bool canCushion = heightAllowsCushion
                             && (gkCatchesAerial
                                 || _consecutiveAerialHeaders >= 1
-                                || !hasOpponentNearby
+                                || hasFrontControlAdvantage
                                 || contesters.Count == 1
                                 || player.IsShielding
                                 || (player.Attributes.BallControl >= 55f && (float)Rng.NextDouble() < (player.Attributes.Composure / 105.0f)));
+
+                        if (gkCatchesAerial)
+                        {
+                            bool closeOppChallenge = false;
+                            float contestSq = (Ball.Height >= 1.50f) ? 12.25f : 7.0f;
+                            for (int o = 0; o < gkOppTeam.Players.Count; o++)
+                            {
+                                var opp = gkOppTeam.Players[o];
+                                if (opp.IsUnavailable || opp.Role == PlayerRole.GK) continue;
+                                if (opp.Position.DistanceSquaredTo(Ball.Position) <= contestSq || opp.Position.DistanceSquaredTo(player.Position) <= contestSq)
+                                {
+                                    closeOppChallenge = true;
+                                    break;
+                                }
+                            }
+                            if (Ball.Height >= 1.15f && (closeOppChallenge || Ball.Height >= 2.20f || (aerialStress && Ball.Velocity.LengthSquared() >= 185.0f)))
+                            {
+                                ExecuteGoalkeeperPunch(player, Ball.Position, -attackDir, Ball.LastTouchTeamId != -1 && Ball.LastTouchTeamId != player.TeamId, Ball.LastToucher);
+                                return;
+                            }
+                        }
 
                         if (canCushion)
                         {
@@ -342,51 +398,107 @@ namespace Futgol.Engine.Core
                         }
                         else
                         {
-                            // Defensive Header Clearance or Nod
+                            // Defensive Header Clearance or Directed Teammate Nod
                             Player? openTeammate = null;
-                            float bestTmDistSq = 9999f;
+                            float bestTmScore = float.NegativeInfinity;
+                            float bestTmDist = 0f;
                             var teammates = playerTeam.Players;
+                            var opps = duelOppTeam.Players;
                             for (int t = 0; t < teammates.Count; t++)
                             {
                                 var tm = teammates[t];
-                                if (tm == player || tm.Role == PlayerRole.GK) continue;
-                                float dSq = player.Position.DistanceSquaredTo(tm.Position);
-                                if (dSq >= 36.0f && dSq <= 400.0f) // 6m to 20m away
+                                if (tm == player || tm.IsUnavailable || tm.Role == PlayerRole.GK) continue;
+                                float d = player.Position.DistanceTo(tm.Position);
+                                if (d < 3.5f || d > 25.0f) continue;
+
+                                float tmNearestOpp = 999f;
+                                float laneNearestOpp = 999f;
+                                Vector2D passVec = (tm.Position - player.Position) / d;
+                                for (int o = 0; o < opps.Count; o++)
                                 {
-                                    float aheadDot = (tm.Position.X - player.Position.X) * attackDir;
-                                    if (aheadDot > 0 && dSq < bestTmDistSq)
-                                    {
-                                        bestTmDistSq = dSq;
-                                        openTeammate = tm;
-                                    }
+                                    var opp = opps[o];
+                                    if (opp.IsUnavailable) continue;
+                                    float dOpp = opp.Position.DistanceTo(tm.Position);
+                                    if (dOpp < tmNearestOpp) tmNearestOpp = dOpp;
+                                    float dLane = MathUtils.DistancePointToSegment(opp.Position, player.Position, tm.Position, out Vector2D laneCp);
+                                    float along = (laneCp - player.Position).Dot(passVec);
+                                    // Ignore the co-jumping opponent standing beside the header at origin; check downstream header lane (> 1.8m)
+                                    if (along > 1.8f && dLane < laneNearestOpp) laneNearestOpp = dLane;
+                                }
+                                // Skip tightly marked teammates or blocked header lanes so aerial duels retain possession
+                                if (tmNearestOpp < 2.0f || laneNearestOpp < 1.55f) continue;
+
+                                float progressBonus = ((tm.Position.X - player.Position.X) * attackDir) * 0.25f;
+                                float facingBonus = ((tm.Position - player.Position) / d).Dot(player.Facing) * 1.8f;
+                                float score = MathF.Min(tmNearestOpp, 8.0f) * 1.5f + MathF.Min(laneNearestOpp, 5.0f) * 1.0f + progressBonus + facingBonus;
+                                if (score > bestTmScore)
+                                {
+                                    bestTmScore = score;
+                                    openTeammate = tm;
+                                    bestTmDist = d;
                                 }
                             }
 
                             Vector2D headerDir;
                             float headerSpeed;
                             float headerLoft;
+                            float nodSuccessChance = hasCloseContestingOpp ? (0.88f + (player.Attributes.HeadingAccuracy / 99f) * 0.10f) : 0.99f;
 
-                            if (openTeammate != null && (float)Rng.NextDouble() < 0.65f)
+                            if (openTeammate != null && (float)Rng.NextDouble() < nodSuccessChance)
                             {
-                                // Downward nod towards teammate's feet so receiver can cleanly trap on the turf
-                                headerDir = (openTeammate.Position - player.Position).Normalized();
-                                float tmDist = MathF.Sqrt(bestTmDistSq);
-                                headerSpeed = MathF.Max(6.5f, MathF.Min(12.0f, 5.0f + tmDist * 0.35f));
-                                headerLoft = -1.2f; // Downward trajectory to feet
-                                Ball.IntendedReceiver = openTeammate;
-                                Ball.TargetPosition = openTeammate.Position;
-                                _pendingReceiver = openTeammate;
-                                _pendingPasser = player;
-                                if (player.TeamId == 0) Stats.HomePassesAttempted++;
-                                else Stats.AwayPassesAttempted++;
+                                // Directed header pass calibrated to travel reliably onto the open teammate
+                                Vector2D leadPos = (bestTmDist >= 6.0f)
+                                    ? PitchDimensions.ClampToPitch(openTeammate.Position + openTeammate.Velocity * 0.15f, 1.0f)
+                                    : PitchDimensions.ClampToPitch(openTeammate.Position + openTeammate.Velocity * 0.10f, 1.0f);
+                                headerDir = (leadPos - player.Position).Normalized();
+                                float targetDist = player.Position.DistanceTo(leadPos);
+                                headerSpeed = MathUtils.Clamp(6.4f + targetDist * 0.54f, 7.8f, 15.8f);
+                                headerLoft = (targetDist > 11.0f) ? 2.1f : -0.45f;
+                                if (bestTmDist >= 5.5f)
+                                {
+                                    Ball.IntendedReceiver = openTeammate;
+                                    Ball.TargetPosition = leadPos;
+                                    _pendingReceiver = openTeammate;
+                                    _pendingPasser = player;
+                                    if (player.TeamId == 0) Stats.HomePassesAttempted++;
+                                    else Stats.AwayPassesAttempted++;
+                                }
+                                else
+                                {
+                                    Ball.IntendedReceiver = null;
+                                    _pendingReceiver = openTeammate;
+                                    _pendingPasser = player;
+                                }
                                 openTeammate.BallControlCooldown = 0f;
                             }
                             else
                             {
-                                // Driven downward clearance towards attack direction (never loop skyward)
-                                headerDir = new Vector2D(attackDir * 0.85f, (float)Rng.NextDouble() * 1.6f - 0.8f).Normalized();
-                                headerSpeed = 9.5f + (player.Attributes.Heading / 99f) * 3.5f + (float)Rng.NextDouble() * 1.5f;
-                                headerLoft = -0.6f - (float)Rng.NextDouble() * 0.6f; // Driven downward to pitch
+                                // Smart clearance: choose the ray into open space furthest from opponents and away from own goal
+                                Vector2D baseFwd = new Vector2D(attackDir, 0f);
+                                Vector2D bestClearDir = new Vector2D(attackDir * 0.88f, (MathF.Abs(player.Position.Y) > 1.5f ? MathF.Sign(player.Position.Y) : 1f) * 0.48f).Normalized();
+                                float bestRayScore = float.NegativeInfinity;
+                                for (int r = -3; r <= 3; r++)
+                                {
+                                    Vector2D candDir = baseFwd.Rotate(r * 0.36f); // +-62 deg fan upfield/flanks
+                                    Vector2D probe = PitchDimensions.ClampToPitch(player.Position + candDir * 14.0f, 1.5f);
+                                    float minOppRay = 999f;
+                                    for (int o = 0; o < opps.Count; o++)
+                                    {
+                                        if (opps[o].IsUnavailable) continue;
+                                        float dProbe = opps[o].Position.DistanceTo(probe);
+                                        if (dProbe < minOppRay) minOppRay = dProbe;
+                                    }
+                                    float wideBonus = MathF.Abs(candDir.Y) * 1.4f + (candDir.X * attackDir) * 2.0f;
+                                    float rayScore = MathF.Min(minOppRay, 10.0f) + wideBonus;
+                                    if (rayScore > bestRayScore)
+                                    {
+                                        bestRayScore = rayScore;
+                                        bestClearDir = candDir;
+                                    }
+                                }
+                                headerDir = bestClearDir;
+                                headerSpeed = 11.0f + (player.Attributes.Heading / 99f) * 3.5f;
+                                headerLoft = 0.8f;
                                 _pendingPasser = null;
                                 _pendingReceiver = null;
                                 Ball.IntendedReceiver = null;
@@ -1378,6 +1490,34 @@ namespace Futgol.Engine.Core
                     {
                         var toucher = Ball.LastToucher;
                         bool wasEnemy = (Ball.LastTouchTeamId != -1 && Ball.LastTouchTeamId != gk.TeamId);
+
+                        // Check nearby opposing challengers to decide between two-handed Claim vs decisive Flank Punch
+                        bool closeOppChallenger = false;
+                        float punchOppRangeSq = (Ball.Height >= 1.50f) ? 12.25f : 7.0f;
+                        for (int o = 0; o < oppTeam.Players.Count; o++)
+                        {
+                            var opp = oppTeam.Players[o];
+                            if (opp.IsUnavailable || opp.Role == PlayerRole.GK) continue;
+                            if (opp.Position.DistanceSquaredTo(Ball.Position) <= punchOppRangeSq || opp.Position.DistanceSquaredTo(gk.Position) <= punchOppRangeSq)
+                            {
+                                closeOppChallenger = true;
+                                break;
+                            }
+                        }
+                        bool shouldPunchAerial = Ball.Height >= 1.15f
+                            && (closeOppChallenger || Ball.Height >= 2.20f || (nonShotHighStress && Ball.Velocity.LengthSquared() >= 185.0f));
+
+                        _pendingOffside = null;
+                        _pendingPasser = null;
+                        _pendingReceiver = null;
+                        Ball.IntendedReceiver = null;
+
+                        if (shouldPunchAerial)
+                        {
+                            ExecuteGoalkeeperPunch(gk, closestNonShot, ownGoalSide, wasEnemy, toucher);
+                            return;
+                        }
+
                         Ball.Position = closestNonShot;
                         Ball.SetOwner(gk);
                         gk.HasBall = true;
@@ -1390,10 +1530,6 @@ namespace Futgol.Engine.Core
                         Ball.Height = 0.95f;
                         Ball.Velocity = Vector2D.Zero;
                         gk.Velocity *= 0.25f;
-                        _pendingOffside = null;
-                        _pendingPasser = null;
-                        _pendingReceiver = null;
-                        Ball.IntendedReceiver = null;
 
                         if (wasEnemy && toucher != null)
                         {
@@ -1576,6 +1712,41 @@ namespace Futgol.Engine.Core
                 parriedVel = parriedVel.Normalized() * maxParrySpeed;
             }
             return parriedVel;
+        }
+
+        private void ExecuteGoalkeeperPunch(Player gk, Vector2D contactPos, int ownGoalSide, bool wasEnemy, Player? toucher)
+        {
+            float wideSide = MathF.Abs(gk.Position.Y) > 1.5f
+                ? MathF.Sign(gk.Position.Y)
+                : (Ball.Position.Y >= 0f ? 1.0f : -1.0f);
+            Vector2D punchDir = new Vector2D(-ownGoalSide * 0.84f, wideSide * 0.54f).Normalized();
+            float punchSpeed = 16.5f + (gk.Attributes.Strength / 99f) * 5.0f;
+
+            _pendingOffside = null;
+            _pendingPasser = null;
+            _pendingReceiver = null;
+            Ball.IntendedReceiver = null;
+
+            Ball.Position = contactPos + punchDir * 0.15f;
+            Ball.Height = MathF.Max(1.40f, Ball.Height);
+            Ball.Kick(punchDir, punchSpeed, 5.2f, gk);
+            Ball.IsDeflectionOrHeader = true;
+            Ball.IsDeliberateFootPass = false;
+            _isShotInFlight = false;
+            gk.ActionCooldown = 0.45f;
+            gk.BallControlCooldown = 0.65f;
+            gk.IsClaimingBoxBall = false;
+            gk.GkHoldingInHands = false;
+            gk.HasBall = false;
+
+            if (wasEnemy && toucher != null)
+            {
+                if (gk.TeamId == 0) { Stats.HomeInterceptions++; Stats.AwayPossessionLosses++; }
+                else { Stats.AwayInterceptions++; Stats.HomePossessionLosses++; }
+            }
+
+            Log.Add(new MatchEvent(Clock.ElapsedSeconds, MatchEventType.GoalkeeperSave, gk.TeamId,
+                $"GK PUNCH! #{gk.Number} {gk.Name} ({gk.Position.X:F1}m, {gk.Position.Y:F1}m) punches aerial cross clear to the flank!", gk.Position, gk, toucher));
         }
     }
 }

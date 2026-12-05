@@ -191,8 +191,9 @@ namespace Futgol.Engine.AI
                 targetFeet = PitchDimensions.ClampToPitch(targetFeet, 0.8f);
                 float distFeet = start.DistanceTo(targetFeet);
 
+                float minGroundPassDist = (start.DistanceTo(oppGoal) <= 18.0f) ? 3.2f : 4.0f;
                 float maxGroundPassDist = (carrier.Attributes.LongPassing >= 78f) ? 31.0f : 27.0f;
-                if (distFeet >= 4.0f && distFeet <= maxGroundPassDist)
+                if (distFeet >= minGroundPassDist && distFeet <= maxGroundPassDist)
                 {
                     EvaluatePassCandidate(carrier, teammate, start, targetFeet, distFeet, isThroughBall: false, isReceiverCurrentlyOffside,
                         attackDir, oppDefLineX, oppGoal, myTeam, oppTeam, opponents, oppCount, outBuffer, ref optionCount);
@@ -688,6 +689,11 @@ namespace Futgol.Engine.AI
                 bool isWideRecycle = MathF.Abs(carrier.Position.Y) >= 10.5f && laneClear && closestMarkerDist >= 2.8f;
                 retentionBonus = isWideRecycle ? 0.85f : ((carrier.Role == PlayerRole.ST) ? 0.15f : 0.35f);
             }
+            if (carrierMarkerDist < 4.0f && laneClear && closestMarkerDist >= 2.8f && passDist <= 19.0f)
+            {
+                // Pressed carrier getaway outlet to an unmarked nearby supporter
+                retentionBonus = MathF.Max(retentionBonus, 1.24f);
+            }
             
             // Forward lookahead: only significant for genuinely dangerous final-third penetration
             float lookaheadThreat = 1.0f;
@@ -745,6 +751,12 @@ namespace Futgol.Engine.AI
                     bonus = MathF.Max(bonus, 1.25f);
                 }
 
+                // Pressed getaway outlet boost (< 4.0m presser, clear lane, open receiver <= 19m): +24% (x1.24)
+                if (carrierMarkerDist < 4.0f && laneClear && closestMarkerDist >= 2.8f && passDist <= 19.0f)
+                {
+                    bonus = MathF.Max(bonus, 1.24f);
+                }
+
                 totalScore *= bonus;
                 totalScore = MathF.Min(totalScore, 0.90f);
             }
@@ -764,20 +776,27 @@ namespace Futgol.Engine.AI
                 totalScore *= 1.24f;
             }
 
-            // Attacking third: penalize aimless backpasses out of central shooting pockets, reward square cutbacks & wide patient recycles
+            // Attacking third: penalize aimless backpasses out of central shooting pockets, reward square cutbacks, box layoffs, pressed getaways & wide recycles
             if (forwardProgress < -0.5f && ((start.X * attackDir > 18.0f) || carrierDistToGoal < 28.0f))
             {
                 bool isAttackingCutback = (MathF.Abs(carrier.Position.Y) > 7.0f && teammate.Position.DistanceTo(oppGoal) < 16.5f && MathF.Abs(teammate.Position.Y) < 11.5f && laneClear);
-                if (isAttackingCutback)
+                bool isBoxSquareLayoff = receiverDistToGoal <= 15.0f && carrierDistToGoal <= 17.0f && laneClear && closestMarkerDist >= 1.8f;
+                bool isPressedGetawayOutlet = carrierMarkerDist < 3.8f && laneClear && closestMarkerDist >= 2.8f && forwardProgress >= -14.0f;
+                if (isAttackingCutback || isBoxSquareLayoff)
                 {
                     totalScore *= 1.52f;
                 }
+                else if (isPressedGetawayOutlet)
+                {
+                    totalScore *= 0.92f;
+                }
                 else if (forwardProgress < -4.0f || carrierDistToGoal < 26.0f)
                 {
+                    bool isWideWingRecycle = MathF.Abs(carrier.Position.Y) >= 13.5f && start.X * attackDir >= 27.5f && laneClear && closestMarkerDist >= 2.5f;
                     bool allowPatientRecycle = (MathF.Abs(carrier.Position.Y) >= 10.5f || carrierMarkerDist < 3.6f)
                         && forwardProgress >= -16.0f
                         && closestMarkerDist >= 2.8f;
-                    totalScore *= allowPatientRecycle ? 0.78f : 0.08f; // Allow patient wing recycle away from acute angle / dead ends
+                    totalScore *= isWideWingRecycle ? 0.95f : (allowPatientRecycle ? 0.78f : 0.08f); // Allow patient wing recycle away from acute angle / dead ends
                 }
                 else
                 {

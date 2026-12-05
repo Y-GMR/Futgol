@@ -386,6 +386,103 @@ namespace Futgol.Engine.AI
         }
 
         /// <summary>
+        /// Computes the goalkeeper's earliest valid aerial claim or punch location along the ball's trajectory,
+        /// falling back to the true descending landing spot (never chasing a high mid-air instantaneous position).
+        /// Outputs both the ball's arrival time at that spot and the goalkeeper's physical Morin arrival ETA.
+        /// </summary>
+        public static bool TryFindGkAerialClaimPoint(
+            Player gk,
+            Ball ball,
+            out Vector2D claimPos,
+            out float ballArrivalTime,
+            out float gkEtaToClaimSpot,
+            float maxReachHeight = 2.65f,
+            float maxHorizonSeconds = 3.2f)
+        {
+            claimPos = PitchDimensions.ClampToPitch(ball.Position, 0.5f);
+            ballArrivalTime = 0f;
+            gkEtaToClaimSpot = 0f;
+
+            if (gk == null || gk.IsUnavailable)
+            {
+                return false;
+            }
+
+            float gkMaxSpeed = MathF.Max(4.5f, gk.Attributes.GetMaxSprintSpeed());
+            float gkAccel = MathF.Max(5.0f, gk.Attributes.GetMaxAcceleration());
+            float gkDecel = MathF.Max(4.5f, gk.Attributes.GetMaxDeceleration());
+
+            if (ball.Height <= maxReachHeight && ball.VerticalVelocity <= 0.6f && ball.Velocity.LengthSquared() < 1.0f)
+            {
+                float dNow = gk.Position.DistanceTo(claimPos);
+                float vAlongNow = (dNow > 0.05f) ? gk.Velocity.Dot((claimPos - gk.Position) / dNow) : 0f;
+                gkEtaToClaimSpot = 0.08f + PlayerAttributes.ComputeMorinArrivalTime(vAlongNow, gkMaxSpeed, gkAccel, gkDecel, MathF.Max(0f, dNow - Ball.PhysicalContactRadius));
+                return true;
+            }
+
+            int maxSteps = System.Math.Clamp((int)MathF.Ceiling(maxHorizonSeconds / PhysicsStepDt), 1, MaxCachedSteps);
+            TrajectoryCache cache = GetOrPrepareCache(ball);
+            cache.EnsureStep(maxSteps);
+            int cachedLimit = System.Math.Min(maxSteps, cache.ComputedSteps);
+
+            Vector2D landingCandidate = claimPos;
+            float landingTimeCandidate = 0f;
+            bool foundLanding = false;
+            int lastInBoundsStep = 0;
+
+            for (int step = 1; step <= cachedLimit; step++)
+            {
+                if (cache.BreakStep == step) break;
+
+                CachedBallStep s = cache.Steps[step];
+                if (!s.InsidePitch) continue;
+
+                lastInBoundsStep = step;
+                float t = step * PhysicsStepDt;
+
+                if (s.Height <= maxReachHeight)
+                {
+                    float d = gk.Position.DistanceTo(s.Pos);
+                    float vAlong = (d > 0.05f) ? gk.Velocity.Dot((s.Pos - gk.Position) / d) : 0f;
+                    float gkEta = 0.08f + PlayerAttributes.ComputeMorinArrivalTime(vAlong, gkMaxSpeed, gkAccel, gkDecel, MathF.Max(0f, d - Ball.PhysicalContactRadius));
+                    if (gkEta <= t + 0.03f)
+                    {
+                        claimPos = PitchDimensions.ClampToPitch(s.Pos, 0.5f);
+                        ballArrivalTime = t;
+                        gkEtaToClaimSpot = gkEta;
+                        return true;
+                    }
+
+                    if (!foundLanding && (s.VertVel <= 0f || s.Height <= 0.25f || s.IsAtRest))
+                    {
+                        landingCandidate = PitchDimensions.ClampToPitch(s.Pos, 0.5f);
+                        landingTimeCandidate = t;
+                        foundLanding = true;
+                    }
+                }
+            }
+
+            if (!foundLanding && lastInBoundsStep > 0)
+            {
+                landingCandidate = PitchDimensions.ClampToPitch(cache.Steps[lastInBoundsStep].Pos, 0.5f);
+                landingTimeCandidate = lastInBoundsStep * PhysicsStepDt;
+                foundLanding = true;
+            }
+
+            if (!foundLanding)
+            {
+                return false;
+            }
+
+            claimPos = landingCandidate;
+            ballArrivalTime = landingTimeCandidate;
+            float distLand = gk.Position.DistanceTo(claimPos);
+            float vAlongLand = (distLand > 0.05f) ? gk.Velocity.Dot((claimPos - gk.Position) / distLand) : 0f;
+            gkEtaToClaimSpot = 0.08f + PlayerAttributes.ComputeMorinArrivalTime(vAlongLand, gkMaxSpeed, gkAccel, gkDecel, MathF.Max(0f, distLand - Ball.PhysicalContactRadius));
+            return true;
+        }
+
+        /// <summary>
         /// Solves for the earliest point and time a player can reach the moving or slowing ball.
         /// </summary>
         public static bool TryFindInterception(Player player, Ball ball, out Vector2D interceptPoint, out float timeToIntercept, float maxPredictionSeconds = 3.5f)

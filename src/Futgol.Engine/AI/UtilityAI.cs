@@ -33,14 +33,15 @@ namespace Futgol.Engine.AI
             var opps = oppTeam.Players;
             int oppCount = opps.Count;
 
-            // Orient attacking body shape towards goal when in attacking half
+            // Evaluate attacking body orientation without mutating physical carrier.Facing (which deadlocks backward/infield kick-cone pivots)
+            Vector2D evalFacing = carrier.Facing;
             if ((carrier.Position.X * attackDir) > 10.0f)
             {
                 float turnWeight = (distToGoal <= 27.0f) ? 0.82f : 0.55f;
-                carrier.Facing = Vector2D.Lerp(carrier.Facing, toGoal, turnWeight).Normalized();
+                evalFacing = Vector2D.Lerp(carrier.Facing, toGoal, turnWeight).Normalized();
             }
 
-            float facingGoal = carrier.Facing.Dot(toGoal);
+            float facingGoal = evalFacing.Dot(toGoal);
 
             float closestPresserDist = 999f;
             float closestFrontPresserDist = 999f;
@@ -157,12 +158,21 @@ namespace Futgol.Engine.AI
                 bool holdingPatienceWindow = carrier.GkHoldingInHands && carrier.GkHandsHoldTimer < 4.5f;
                 if (carrier.GkHoldingInHands && carrier.CarrierHoldTime < 0.75f && closestPresserDist > 4.2f)
                 {
+                    Vector2D safeScanPos = (closestPresserDist < 7.5f)
+                        ? carrier.Position
+                        : (carrier.Position + new Vector2D(attackDir * 1.2f, 0f));
+                    // Stay strictly >= 2.2m inside the 18-yard penalty area while holding the ball in hands
+                    float safeBoxInnerX = (gkOwnSide < 0) ? -38.2f : 38.2f;
+                    float clampedBoxX = (gkOwnSide < 0)
+                        ? MathUtils.Clamp(safeScanPos.X, -51.5f, safeBoxInnerX)
+                        : MathUtils.Clamp(safeScanPos.X, safeBoxInnerX, 51.5f);
+                    float clampedBoxY = MathUtils.Clamp(safeScanPos.Y, -17.5f, 17.5f);
                     return new DecisionResult
                     {
                         Action = ActionType.Dribble,
                         Score = 0.95f,
-                        TargetPosition = carrier.Position + new Vector2D(attackDir * 1.2f, 0f),
-                        Reasoning = "GK: Surveying pitch calmly in hands before distributing"
+                        TargetPosition = new Vector2D(clampedBoxX, clampedBoxY),
+                        Reasoning = "GK: Surveying pitch calmly in hands inside box before distributing"
                     };
                 }
 
@@ -215,13 +225,14 @@ namespace Futgol.Engine.AI
                     bool throwLaneClear = !launchConeBlocked && minOppDistToLane >= 2.2f;
                     float jitter = 1.0f + ((float)rng.NextDouble() * 0.08f - 0.04f);
 
-                    // Mode 1: Short Roll / Ground Build-Up (5m - 24m)
-                    if (dist <= 24.0f && groundLaneClear && effectiveMarkerDist >= 4.8f)
+                    // Mode 1: Short Roll / Ground Build-Up (5m - 25m)
+                    if (dist <= 25.0f && groundLaneClear && effectiveMarkerDist >= 4.2f)
                     {
-                        float safety = MathUtils.Clamp(0.70f + (effectiveMarkerDist - 4.8f) * 0.045f + (minOppDistToLane - 2.8f) * 0.04f, 0.70f, 0.98f);
-                        float territory = MathUtils.Clamp(0.35f + (dist / 24.0f) * 0.20f, 0.35f, 0.55f);
-                        float roleBonus = (tm.Role == PlayerRole.CB || tm.Role == PlayerRole.LB || tm.Role == PlayerRole.RB || tm.Role == PlayerRole.DM) ? 1.08f : 1.0f;
-                        float styleMod = prefersShort ? 1.16f : (prefersLong ? 0.85f : 1.0f);
+                        float safety = MathUtils.Clamp(0.76f + (effectiveMarkerDist - 4.2f) * 0.042f + (minOppDistToLane - 2.8f) * 0.035f, 0.76f, 0.98f);
+                        float progressionSpace = MathUtils.Clamp((effectiveMarkerDist - 4.2f) / 10.0f, 0f, 0.14f);
+                        float territory = MathUtils.Clamp(0.50f + (dist / 25.0f) * 0.16f + progressionSpace, 0.50f, 0.78f);
+                        float roleBonus = (tm.Role == PlayerRole.CB || tm.Role == PlayerRole.LB || tm.Role == PlayerRole.RB || tm.Role == PlayerRole.DM) ? 1.06f : 1.0f;
+                        float styleMod = prefersShort ? 1.15f : (prefersLong ? 0.86f : 1.0f);
                         float ev = safety * (0.55f + 0.45f * territory) * roleBonus * styleMod * jitter;
 
                         if (ev > bestDistEv)
@@ -236,12 +247,13 @@ namespace Futgol.Engine.AI
                     }
 
                     // Mode 2: Medium Overhead Throw (14m - 34m, when holding in hands, requires clear launch corridor)
-                    if (carrier.GkHoldingInHands && dist >= 14.0f && dist <= 34.0f && throwLaneClear && effectiveMarkerDist >= 4.5f)
+                    if (carrier.GkHoldingInHands && dist >= 14.0f && dist <= 34.0f && throwLaneClear && effectiveMarkerDist >= 4.2f)
                     {
-                        float safety = MathUtils.Clamp(0.62f + (effectiveMarkerDist - 4.5f) * 0.045f + (minOppDistToLane - 2.2f) * 0.03f, 0.62f, 0.90f);
-                        float territory = MathUtils.Clamp(0.56f + ((dist - 14.0f) / 20.0f) * 0.22f, 0.56f, 0.78f);
-                        float roleBonus = (tm.Role == PlayerRole.LB || tm.Role == PlayerRole.RB || tm.Role == PlayerRole.LW || tm.Role == PlayerRole.RW || tm.Role == PlayerRole.CM) ? 1.07f : 1.0f;
-                        float ev = safety * (0.55f + 0.45f * territory) * roleBonus * jitter;
+                        float safety = MathUtils.Clamp(0.66f + (effectiveMarkerDist - 4.2f) * 0.045f + (minOppDistToLane - 2.2f) * 0.03f, 0.66f, 0.92f);
+                        float territory = MathUtils.Clamp(0.58f + ((dist - 14.0f) / 20.0f) * 0.20f, 0.58f, 0.78f);
+                        float roleBonus = (tm.Role == PlayerRole.LB || tm.Role == PlayerRole.RB || tm.Role == PlayerRole.LW || tm.Role == PlayerRole.RW || tm.Role == PlayerRole.CM) ? 1.06f : 1.0f;
+                        float styleMod = prefersShort ? 1.04f : 1.0f;
+                        float ev = safety * (0.55f + 0.45f * territory) * roleBonus * styleMod * jitter;
 
                         if (ev > bestDistEv)
                         {
@@ -254,15 +266,25 @@ namespace Futgol.Engine.AI
                         }
                     }
 
-                    // Mode 3: Long Drop-Kick / Punt (26m - 62m)
+                    // Mode 3: Long Drop-Kick / Punt (26m - 62m): penalized accurately when landing zone is outnumbered by opponent CBs
                     float reqLongMarker = holdingPatienceWindow ? 4.4f : 2.8f;
                     if (dist >= 26.0f && effectiveMarkerDist >= reqLongMarker && !launchConeBlocked)
                     {
+                        int oppNearLanding = 0;
+                        for (int o = 0; o < oppTeam.Players.Count; o++)
+                        {
+                            var opp = oppTeam.Players[o];
+                            if (!opp.IsUnavailable && opp.Role != PlayerRole.GK && opp.Position.DistanceSquaredTo(tm.Position) <= 42.25f) // <= 6.5m
+                            {
+                                oppNearLanding++;
+                            }
+                        }
                         float aerialEdge = MathUtils.Clamp((tm.Attributes.Heading + tm.Attributes.Strength + tm.Attributes.Jumping) / 297f, 0f, 1f);
-                        float safety = MathUtils.Clamp(0.45f + (effectiveMarkerDist - reqLongMarker) * 0.04f + aerialEdge * 0.16f, 0.45f, 0.78f);
-                        float territory = MathUtils.Clamp(0.76f + ((dist - 26.0f) / 36.0f) * 0.24f, 0.76f, 1.0f);
-                        float roleBonus = (tm.Role == PlayerRole.ST || tm.Role == PlayerRole.LW || tm.Role == PlayerRole.RW || tm.Role == PlayerRole.CAM) ? 1.08f : 0.96f;
-                        float styleMod = prefersLong ? 1.24f : (prefersShort ? 0.85f : 1.0f);
+                        float crowdFactor = (oppNearLanding >= 2) ? 0.70f : ((oppNearLanding == 1 && effectiveMarkerDist < 5.5f) ? 0.88f : 1.0f);
+                        float safety = MathUtils.Clamp((0.46f + (effectiveMarkerDist - reqLongMarker) * 0.04f + aerialEdge * 0.14f) * crowdFactor, 0.34f, 0.76f);
+                        float territory = MathUtils.Clamp(0.66f + ((dist - 26.0f) / 36.0f) * 0.20f, 0.66f, 0.86f);
+                        float roleBonus = (tm.Role == PlayerRole.ST || tm.Role == PlayerRole.LW || tm.Role == PlayerRole.RW || tm.Role == PlayerRole.CAM) ? 1.04f : 0.96f;
+                        float styleMod = prefersLong ? 1.18f : (prefersShort ? 0.82f : 1.0f);
                         float ev = safety * (0.55f + 0.45f * territory) * roleBonus * styleMod * jitter;
 
                         if (ev > bestDistEv)
@@ -406,6 +428,7 @@ namespace Futgol.Engine.AI
             float shotScore = 0f;
             Vector2D shotTarget = new Vector2D(oppGoal.X, defaultOpenSign * (PitchDimensions.GoalHalfWidth * 0.80f));
             float expectedGoals = 0f;
+            float trueCarrierXg = 0f;
             float shotSpin = (defaultOpenSign * attackDir) * 1.4f;
             float shotAngleSpan = 0f;
             bool isMiracleShot = false;
@@ -413,24 +436,8 @@ namespace Futgol.Engine.AI
 
             bool canShoot = carrier.FollowThroughDuration <= 0f && carrier.BodyBalance > 0.40f && carrier.ShotCooldown <= 0f;
 
-            int blockers = 0;
+            expectedGoals = EstimateShotExpectedGoals(carrier, carrier.Position, oppTeam, oppGoal, attackDir, out shotAngleSpan, out int blockers);
             float carrierDistToOppGoal = (oppGoal.X - carrier.Position.X) * attackDir;
-
-            for (int i = 0; i < oppCount; i++)
-            {
-                var opp = opps[i];
-                if (opp.Role == PlayerRole.GK) continue;
-
-                // Blocker cone check: in direct passing corridor to goal (1.6m radius) or within 2.0m pressing distance in front
-                bool inDirectCone = MathUtils.LineIntersectsCircle(carrier.Position, oppGoal, opp.Position, 1.6f);
-                float distToOpp = carrier.Position.DistanceTo(opp.Position);
-                bool isCloseFrontPresser = distToOpp < 2.0f && (opp.Position - carrier.Position).Dot(oppGoal - carrier.Position) > 0f;
-
-                if (inDirectCone || isCloseFrontPresser)
-                {
-                    blockers++;
-                }
-            }
 
             // Real-world: shots taken from within width of penalty box (|Y| < 18.5m)
             bool hasPowerShot = carrier.Attributes.HasPlayStyle(PlayStyle.PowerShot);
@@ -443,26 +450,12 @@ namespace Futgol.Engine.AI
 
             if (canShoot && distToGoal < maxShootingRange && MathF.Abs(carrier.Position.Y) < 18.5f && (distToGoal < 8.0f || facingGoal > 0.18f))
             {
-                Vector2D post1 = oppGoal + new Vector2D(0f, -PitchDimensions.GoalHalfWidth);
-                Vector2D post2 = oppGoal + new Vector2D(0f, PitchDimensions.GoalHalfWidth);
-
-                Vector2D v1 = (post1 - carrier.Position).Normalized();
-                Vector2D v2 = (post2 - carrier.Position).Normalized();
-                float dotVal = MathF.Max(-1f, MathF.Min(1f, v1.Dot(v2)));
-                float angleSpan = MathF.Acos(dotVal);
-                shotAngleSpan = angleSpan;
+                float angleSpan = shotAngleSpan;
 
                 // Reject impossible acute angle shots (e.g. from near the byline or deep corners)
                 if (angleSpan > 0.18f)
                 {
-                    // Continuous empirical expected goals (xG) calibration (StatsBomb / Opta standard):
-                    // Open-play xG: central 5m: ~0.45 | 11m: ~0.22 | tight wide angles (<18 deg) drop steeply (~0.03-0.06)
-                    float distDecay = MathF.Exp(-0.125f * MathF.Max(0f, distToGoal - 4.0f));
-                    float angleFactor = MathUtils.Clamp(MathF.Pow(angleSpan / 0.52f, 1.15f), 0.05f, 1.0f);
-                    float blockerFactor = MathF.Pow(0.80f, blockers);
-
-                    expectedGoals = distDecay * angleFactor * blockerFactor * (0.15f + (carrier.Attributes.Finishing / 99f) * 0.55f);
-                    expectedGoals = MathF.Max(0.02f, MathF.Min(0.85f, expectedGoals));
+                    trueCarrierXg = expectedGoals;
 
                     float goalFacingFactor = MathF.Max(0f, facingGoal);
                     float balanceFactor = carrier.BodyBalance;
@@ -638,6 +631,43 @@ namespace Futgol.Engine.AI
                 }
             }
 
+            // Close-to-goal pass xG vs carrier shot xG arbitration
+            PassOption bestXgPass = default;
+            float bestPassExpectedGoals = 0f;
+            if (distToGoal <= 20.5f && hasPass)
+            {
+                for (int pIdx = 0; pIdx < passCount; pIdx++)
+                {
+                    var opt = PassBuffer[pIdx];
+                    if (!opt.IsLaneClear || opt.TargetPlayer == null || opt.Score < 0.20f) continue;
+                    if (opt.TargetPosition.DistanceTo(oppGoal) > 18.0f || MathF.Abs(opt.TargetPosition.Y) > 13.5f) continue;
+
+                    float tmClosestOpp = 999f;
+                    for (int o = 0; o < oppCount; o++)
+                    {
+                        float d = opps[o].Position.DistanceTo(opt.TargetPosition);
+                        if (d < tmClosestOpp) tmClosestOpp = d;
+                    }
+                    float reqSep = opt.IsThroughBall ? 1.2f : 1.5f;
+                    if (tmClosestOpp < reqSep) continue;
+
+                    float tmXg = EstimateShotExpectedGoals(opt.TargetPlayer, opt.TargetPosition, oppTeam, oppGoal, attackDir, out float tmAngleSpan, out _);
+                    if (tmAngleSpan < 0.24f || tmXg < 0.14f) continue;
+
+                    float passSuccessProb = MathUtils.Clamp(1.0f - (opt.Risk * 0.50f), 0.58f, 0.94f);
+                    float passXg = tmXg * passSuccessProb;
+                    if (passXg > bestPassExpectedGoals)
+                    {
+                        bestPassExpectedGoals = passXg;
+                        bestXgPass = opt;
+                    }
+                }
+            }
+            float egoXgMargin = 0.03f + MathUtils.Clamp((carrier.Attributes.Ego - carrier.Attributes.Humbleness) / 200f, -0.015f, 0.045f);
+            bool shouldSquareForHigherXg = bestXgPass.TargetPlayer != null
+                && (bestPassExpectedGoals > trueCarrierXg + egoXgMargin)
+                && (bestPassExpectedGoals >= trueCarrierXg * 1.22f);
+
             if (myTeam.Tactics.Style == TacticalStyle.TikiTaka || carrier.Attributes.HasPlayStyle(PlayStyle.TikiTaka))
             {
                 passScore *= 1.28f;
@@ -676,6 +706,7 @@ namespace Futgol.Engine.AI
 
             // 6. EVALUATE CROSSING (Flank Channels & Box Runner Tracking - AC-5.4)
             DecisionResult? crossOption = null;
+            int flankAttackersInBox = 0;
             bool isInFlankChannel = ((carrier.Position.X * attackDir >= 27.5f && (distToGoal > 22.0f || MathF.Abs(carrier.Position.Y) > 15.5f)) && MathF.Abs(carrier.Position.Y) >= 13.5f) ||
                 (myTeam.Tactics.Style == TacticalStyle.KickAndRush && carrier.Position.X * attackDir >= 24.0f && MathF.Abs(carrier.Position.Y) >= 13.5f);
 
@@ -696,9 +727,12 @@ namespace Futgol.Engine.AI
                 for (int i = 0; i < count; i++)
                 {
                     var mp = myPlayers[i];
-                    if (mp != carrier && mp.Role != PlayerRole.GK && !mp.IsUnavailable && mp.Position.X * attackDir >= 34.5f && MathF.Abs(mp.Position.Y) <= 18.0f)
+                    if (mp != carrier && mp.Role != PlayerRole.GK && !mp.IsUnavailable
+                        && ((mp.Position.X * attackDir >= 35.0f && MathF.Abs(mp.Position.Y) <= 16.5f)
+                            || (mp.Position.X * attackDir >= 33.0f && mp.Velocity.X * attackDir >= 2.2f && MathF.Abs(mp.Position.Y) <= 14.5f)))
                         attackersInBox++;
                 }
+                flankAttackersInBox = attackersInBox;
                 for (int o = 0; o < oppCount; o++)
                 {
                     var op = opps[o];
@@ -707,14 +741,14 @@ namespace Futgol.Engine.AI
                 }
 
                 float bestTargetSeparation = 0f;
-                for (int i = 0; i < count; i++)
+                for (int i = 0; i < count && attackersInBox > 0; i++)
                 {
                     var tm = myPlayers[i];
                     if (tm == carrier || tm.Role == PlayerRole.GK || tm.Role == PlayerRole.CB || tm.Role == PlayerRole.LB || tm.Role == PlayerRole.RB) continue;
                     if ((tm.Position.X - carrier.Position.X) * attackDir <= -3.5f) continue; // Do not cross backwards out of the box
 
-                    bool isInBox = (MathF.Abs(tm.Position.Y) <= 15.0f && tm.Position.DistanceTo(oppGoal) <= 18.0f) ||
-                                   (tm.Position.X * attackDir > 32.0f && MathF.Abs(tm.Position.Y) < 15.0f);
+                    bool isInBox = (tm.Position.X * attackDir >= 35.5f && MathF.Abs(tm.Position.Y) <= 15.0f)
+                        || (tm.Position.X * attackDir >= 33.5f && tm.Velocity.X * attackDir >= 2.2f && MathF.Abs(tm.Position.Y) <= 13.5f);
 
                     if (isInBox)
                     {
@@ -730,22 +764,25 @@ namespace Futgol.Engine.AI
                             {
                                 float laneDist = MathUtils.DistancePointToSegment(opps[o].Position, carrier.Position, tm.Position, out Vector2D laneClosest);
                                 float along = laneClosest.DistanceTo(carrier.Position);
-                                // Immediate defender right in front of crosser blocks any cross; mid/far defenders only block ground driven balls
+                                // Immediate defender right in front of crosser blocks any cross; mid/far corridor defenders block driven balls & interceptable lanes
                                 if (along >= 0.8f && along <= 4.2f && laneDist < 1.25f)
                                 {
                                     nearCrosserBlocked = true;
                                 }
-                                else if (along > 4.2f && along >= crossDist - 4.0f && laneDist < 1.55f)
+                                else if (along > 4.2f && along < crossDist - 1.5f && laneDist < 1.65f)
                                 {
                                     lowLaneBlocked = true;
                                 }
                             }
                         }
 
-                        // Allow realistic wing-to-box and far-post cross distances when box runner has >= 1.35m space
-                        bool allowCross = !nearCrosserBlocked && ((carrier.Position.X * attackDir >= 32.0f && crossDist <= 36.0f && tmClosestOpp >= 1.35f)
-                            || (crossDist <= 30.0f && tmClosestOpp >= 2.1f)
-                            || ((myTeam.Tactics.Style == TacticalStyle.KickAndRush || myTeam.Tactics.Style == TacticalStyle.WingPlay) && crossDist <= 38.0f && tmClosestOpp >= 1.2f));
+                        // Allow wing-to-box crosses only when box runner has genuine separation (prevents automatic 1v3 possession loss)
+                        bool hasAerialSuperiority = tm.HeightCm >= 186.0f || tm.Attributes.HasPlayStyle(PlayStyle.Aerial) || tm.Attributes.HeadingAccuracy >= 78f;
+                        float requiredSep = (myTeam.Tactics.Style == TacticalStyle.KickAndRush || myTeam.Tactics.Style == TacticalStyle.WingPlay)
+                            ? (hasAerialSuperiority ? 1.50f : 1.75f)
+                            : (hasAerialSuperiority ? 1.65f : 2.05f);
+                        bool allowCross = !nearCrosserBlocked && ((carrier.Position.X * attackDir >= 32.0f && crossDist <= 36.0f && tmClosestOpp >= requiredSep)
+                            || (crossDist <= 30.0f && tmClosestOpp >= requiredSep + 0.35f));
                         if (!allowCross) continue;
 
                         // Identify 3 typologies: Driven Low, Lofted Far-Post Lob, Whipped Curving Arc
@@ -797,6 +834,18 @@ namespace Futgol.Engine.AI
                             targetUtility = tm.Attributes.HeadingAccuracy * 0.50f + tm.Attributes.AttackingPositioning * 0.50f + (tmClosestOpp * 3.5f);
                         }
 
+                        // Skip serving crosses straight into the opposing goalkeeper's claim/punch perimeter
+                        var oppGkCross = oppTeam.Goalkeeper;
+                        if (oppGkCross != null && !oppGkCross.IsUnavailable)
+                        {
+                            float gkToTarget = oppGkCross.Position.DistanceTo(targetPos);
+                            float tmToTarget = tm.Position.DistanceTo(targetPos);
+                            if (gkToTarget <= 5.2f && gkToTarget + 1.0f < tmToTarget && height <= 8.5f)
+                            {
+                                continue;
+                            }
+                        }
+
                         if (targetUtility > bestTargetScore)
                         {
                             bestTargetScore = targetUtility;
@@ -811,15 +860,16 @@ namespace Futgol.Engine.AI
                     }
                 }
 
-                if (bestTargetInBox != null && !(canShoot && distToGoal <= 16.0f && MathF.Abs(carrier.Position.Y) <= 12.0f && shotScore >= 0.12f && facingGoal > 0.30f))
+                if (attackersInBox > 0 && bestTargetInBox != null && !(canShoot && distToGoal <= 16.0f && MathF.Abs(carrier.Position.Y) <= 12.0f && shotScore >= 0.12f && facingGoal > 0.30f))
                 {
-                    float crossTacticBoost = (myTeam.Tactics.Style == TacticalStyle.KickAndRush || myTeam.Tactics.Style == TacticalStyle.WingPlay) ? 1.28f : 1.0f;
-                    bool isBoxHardToPenetrate = (defendersInBox >= 3 && attackersInBox <= 1 && bestTargetSeparation < 3.5f);
+                    float crossTacticBoost = (myTeam.Tactics.Style == TacticalStyle.KickAndRush || myTeam.Tactics.Style == TacticalStyle.WingPlay) ? 1.24f : 1.0f;
+                    bool isBoxHardToPenetrate = (defendersInBox >= 3 && attackersInBox <= 1 && bestTargetSeparation < 3.5f)
+                        || (defendersInBox >= 2 && attackersInBox <= 1 && bestTargetSeparation < 2.8f);
                     float senderSpaceBonus = (closestPresserDist >= 3.2f) ? 0.10f : ((closestPresserDist >= 2.0f) ? 0.05f : 0f);
                     float depthBonus = MathUtils.Clamp((carrier.Position.X * attackDir - 30.0f) / 18.0f, 0f, 1f) * 0.12f;
                     float boxRatioBonus = (attackersInBox >= 2 && attackersInBox * 2 >= defendersInBox) ? 0.08f : 0f;
-                    float rawCrossScore = (0.58f + senderSpaceBonus + depthBonus + boxRatioBonus) * (0.72f + 0.28f * (carrier.Attributes.Crossing / 99f)) * crossTacticBoost;
-                    float finalCrossScore = isBoxHardToPenetrate ? (rawCrossScore * 0.38f) : MathF.Max(0.56f, rawCrossScore);
+                    float rawCrossScore = (0.56f + senderSpaceBonus + depthBonus + boxRatioBonus) * (0.72f + 0.28f * (carrier.Attributes.Crossing / 99f)) * crossTacticBoost;
+                    float finalCrossScore = isBoxHardToPenetrate ? (rawCrossScore * 0.48f) : rawCrossScore;
 
                     crossOption = new DecisionResult
                     {
@@ -835,14 +885,19 @@ namespace Futgol.Engine.AI
                     };
                 }
             }
+            bool isFlankWithNoBoxCross = isInFlankChannel && (crossOption == null || crossOption.Score <= 0.54f);
 
             // 7. EVALUATE DRIBBLING & 1v1 TAKE-ONS (Technical+ / Trickster+) WITH TOUCHLINE/BYLINE FUNNEL GUARD
             float dribbleScore = 0f;
             Vector2D bestDribbleDir = new Vector2D(attackDir, 0f);
-            float bestDribbleSpace = 0f;
+            float bestDribbleSpace = float.NegativeInfinity;
             float absCarrierY = MathF.Abs(carrier.Position.Y);
+            float absCarrierX = MathF.Abs(carrier.Position.X);
+            bool hasCloseBoundaryThreat = closestPresserDist <= 3.0f;
             bool nearTouchline = absCarrierY >= 24.5f;
+            bool nearEndLine = absCarrierX >= 45.5f;
             bool nearByline = (carrier.Position.X * attackDir >= 44.5f) && absCarrierY >= 12.0f;
+            float rayMarginFloor = hasCloseBoundaryThreat ? 1.1f : 2.1f;
 
             for (int i = -6; i <= 6; i++)
             {
@@ -851,9 +906,9 @@ namespace Futgol.Engine.AI
                 Vector2D probeDir = baseDir.Rotate(angleOffset);
                 Vector2D probeTarget = carrier.Position + probeDir * 7.0f;
 
-                if (!PitchDimensions.IsInsidePitch(probeTarget, 2.2f))
+                if (!PitchDimensions.IsInsidePitch(probeTarget, 0.6f))
                 {
-                    if (!PitchDimensions.IsInsidePitch(probeTarget, 1.0f)) continue;
+                    continue;
                 }
 
                 float minOppDist = 999f;
@@ -885,21 +940,46 @@ namespace Futgol.Engine.AI
                     float absProbeY = MathF.Abs(probeTarget.Y);
                     if (absProbeY > absCarrierY)
                     {
-                        scoreForRay -= (absProbeY - 24.5f) * 1.15f; // Never dribble closer into touchline trap
+                        scoreForRay -= (absProbeY - 24.5f) * (hasCloseBoundaryThreat ? 1.15f : 1.55f);
                     }
                     float inwardBias = probeDir.Y * (-MathF.Sign(carrier.Position.Y));
-                    if (inwardBias > 0.20f)
+                    if (inwardBias > 0.15f)
                     {
-                        scoreForRay += inwardBias * 2.4f;
+                        scoreForRay += inwardBias * (hasCloseBoundaryThreat ? 2.4f : 3.4f);
+                    }
+                }
+                if (nearEndLine)
+                {
+                    float absProbeX = MathF.Abs(probeTarget.X);
+                    if (absProbeX > absCarrierX)
+                    {
+                        scoreForRay -= (absProbeX - 45.5f) * 1.65f;
+                    }
+                    float inwardX = probeDir.X * (-MathF.Sign(carrier.Position.X));
+                    if (inwardX > 0.20f)
+                    {
+                        scoreForRay += inwardX * 2.8f;
                     }
                 }
                 if (nearByline && probeDir.X * attackDir > 0.35f)
                 {
-                    scoreForRay -= 2.5f; // Avoid running headfirst into goal line outside box
+                    scoreForRay -= 2.8f; // Avoid running headfirst into goal line outside box
                 }
-                if (!PitchDimensions.IsInsidePitch(probeTarget, 2.2f))
+                if (isFlankWithNoBoxCross)
                 {
-                    scoreForRay -= 2.2f;
+                    float cutInside = probeDir.Y * (-MathF.Sign(carrier.Position.Y));
+                    if (cutInside > 0.25f)
+                    {
+                        scoreForRay += cutInside * 2.2f;
+                    }
+                    if (carrier.Position.X * attackDir >= 38.0f && probeDir.X * attackDir > 0.45f && MathF.Abs(probeTarget.Y) >= absCarrierY - 1.0f)
+                    {
+                        scoreForRay -= 2.6f; // Avoid driving blind into empty corner flag when nobody is in box
+                    }
+                }
+                if (!PitchDimensions.IsInsidePitch(probeTarget, rayMarginFloor))
+                {
+                    scoreForRay -= hasCloseBoundaryThreat ? 2.8f : 5.8f;
                 }
 
                 if (scoreForRay > bestDribbleSpace)
@@ -907,6 +987,13 @@ namespace Futgol.Engine.AI
                     bestDribbleSpace = scoreForRay;
                     bestDribbleDir = probeDir;
                 }
+            }
+            if (float.IsNegativeInfinity(bestDribbleSpace))
+            {
+                bestDribbleDir = (Vector2D.Zero - carrier.Position).LengthSquared() > 0.1f
+                    ? (Vector2D.Zero - carrier.Position).Normalized()
+                    : new Vector2D(attackDir, 0f);
+                bestDribbleSpace = 0f;
             }
 
             // Kickoff Instinct: If at center circle right after kickoff, pass backwards to midfield pivot
@@ -986,8 +1073,36 @@ namespace Futgol.Engine.AI
                 if (carrier.Attributes.HasPlayStyle(PlayStyle.Rapid)) takeOnSkill += 10f;
 
                 float evadeSign = (carrier.Position.Y >= 0) ? -1.0f : 1.0f;
+                var gk1v1 = oppTeam.Goalkeeper;
+                float distGk1v1 = (gk1v1 != null && !gk1v1.IsUnavailable) ? gk1v1.Position.DistanceTo(carrier.Position) : 99f;
+                if (gk1v1 != null && !gk1v1.IsUnavailable)
+                {
+                    // Choose side around GK that opens the cleaner angle to empty goal
+                    float dyFromGk = carrier.Position.Y - gk1v1.Position.Y;
+                    evadeSign = (MathF.Abs(dyFromGk) > 0.35f) ? MathF.Sign(dyFromGk) : (carrier.Position.Y >= 0f ? -1.0f : 1.0f);
+                }
                 Vector2D knockPastDir = new Vector2D(attackDir * 0.85f, evadeSign * 0.52f).Normalized();
-                bool preferDribbleTakeOn = (carrier.Attributes.Dribbling > carrier.Attributes.Finishing + 8f && distToGoal > 13.5f && facingGoal < 0.72f);
+                bool mustAdvanceCloserIn1v1 = distToGoal > 14.0f && distGk1v1 > 4.6f && blockers == 0 && expectedGoals < 0.36f;
+                bool canJukeRushingGk = gk1v1 != null && !gk1v1.IsUnavailable && distGk1v1 <= 5.4f && distToGoal > 6.5f && distToGoal <= 14.5f
+                    && (carrier.Attributes.Dribbling >= 70f || carrier.Attributes.Agility >= 72f)
+                    && MathF.Abs(carrier.Position.Y) < 11.5f;
+                bool preferDribbleTakeOn = mustAdvanceCloserIn1v1
+                    || canJukeRushingGk
+                    || (carrier.Attributes.Dribbling > carrier.Attributes.Finishing + 8f && distToGoal > 13.5f && facingGoal < 0.72f);
+
+                if (shouldSquareForHigherXg && bestXgPass.TargetPlayer != null)
+                {
+                    return new DecisionResult
+                    {
+                        Action = bestXgPass.IsThroughBall ? ActionType.ThroughBall : ActionType.Pass,
+                        Score = MathF.Max(0.94f, bestXgPass.Score),
+                        TargetPosition = bestXgPass.TargetPosition,
+                        TargetPlayer = bestXgPass.TargetPlayer,
+                        Power = MathF.Max(11.0f, MathF.Min(23.0f, bestXgPass.PassSpeed)),
+                        Height = bestXgPass.PassHeight,
+                        Reasoning = $"Higher-xG square pass in 2v1 to #{bestXgPass.TargetPlayer.Number} {bestXgPass.TargetPlayer.Name} (Pass xG: {bestPassExpectedGoals:F2} > Shot xG: {trueCarrierXg:F2})"
+                    };
+                }
 
                 if (!preferDribbleTakeOn && canShoot && shotScore > 0.14f)
                 {
@@ -1008,13 +1123,18 @@ namespace Futgol.Engine.AI
                 }
                 else
                 {
+                    Vector2D breakawayTarget = mustAdvanceCloserIn1v1
+                        ? Vector2D.Lerp(carrier.Position, oppGoal + new Vector2D(-attackDir * 9.5f, evadeSign * 2.0f), 0.75f)
+                        : (carrier.Position + knockPastDir * (canJukeRushingGk ? 6.5f : 14.0f));
                     return new DecisionResult
                     {
                         Action = ActionType.Dribble,
-                        Score = 0.90f * (takeOnSkill / 99f),
-                        TargetPosition = PitchDimensions.ClampToPitch(carrier.Position + knockPastDir * 14.0f, 1.5f),
+                        Score = MathF.Max(0.86f, 0.90f * (takeOnSkill / 99f)),
+                        TargetPosition = PitchDimensions.ClampToPitch(breakawayTarget, 1.5f),
                         Power = carrier.Attributes.GetMaxSprintSpeed(),
-                        Reasoning = "1v1 Skill Move: Knock-past take-on around defender into open box"
+                        Reasoning = canJukeRushingGk
+                            ? "1v1 GK Juke: Knocking ball wide around advancing goalkeeper"
+                            : "1v1 Advance: Driving closer inside box for high-xG 1v1 finish"
                     };
                 }
             }
@@ -1038,36 +1158,47 @@ namespace Futgol.Engine.AI
             // 8c. Crossing from wide flank areas when teammates are positioned in the box
             if (crossOption != null && crossOption.Score > 0.54f && MathF.Abs(carrier.Position.Y) >= 13.5f && distToGoal > 11.0f)
             {
-                if (crossOption.Score >= shotScore && crossOption.Score >= passScore * 0.86f)
+                float crossPassRatio = (flankAttackersInBox >= 2 || myTeam.Tactics.Style == TacticalStyle.WingPlay || myTeam.Tactics.Style == TacticalStyle.KickAndRush) ? 0.86f : 1.02f;
+                if (crossOption.Score >= shotScore && crossOption.Score >= passScore * crossPassRatio)
                 {
                     return crossOption;
                 }
             }
 
-            // 8d. Instinctive Goal Shooting vs Passing / Dribbling Expected Value Comparison
+            // 8d. Instinctive Goal Shooting vs Advancing Closer / Juking Keeper in Open Box
+            var boxGk = oppTeam.Goalkeeper;
+            float distBoxGkToCarrier = (boxGk != null && !boxGk.IsUnavailable) ? boxGk.Position.DistanceTo(carrier.Position) : 99f;
+            bool canAdvanceCloserInBox = distToGoal > 14.0f && distToGoal <= 17.5f
+                && MathF.Abs(carrier.Position.Y) < 13.5f
+                && closestFrontPresserDist > 3.0f
+                && blockers <= 1
+                && (hasOpenGrassAhead || bestDribbleSpace > 3.2f)
+                && distBoxGkToCarrier > 4.6f
+                && expectedGoals < 0.32f;
+
             bool isShooterRole = (carrier.Role != PlayerRole.GK && carrier.Role != PlayerRole.CB);
             bool isTapIn = canShoot && distToGoal < 6.5f && facingGoal > 0.15f && shotAngleSpan >= 0.24f;
-            isClinicalBoxFinish = canShoot && distToGoal <= 16.0f && MathF.Abs(carrier.Position.Y) < 15.0f && facingGoal > 0.14f && shotAngleSpan >= 0.34f && (blockers <= 2 || distToGoal < 11.5f);
+            isClinicalBoxFinish = canShoot && !canAdvanceCloserInBox && distToGoal <= 14.8f && MathF.Abs(carrier.Position.Y) < 14.5f && facingGoal > 0.14f && shotAngleSpan >= 0.34f && (blockers <= 2 || distToGoal < 11.5f);
             if (isClinicalBoxFinish)
             {
                 expectedGoals = MathF.Max(0.20f, expectedGoals);
                 shotScore = MathF.Max(0.85f, shotScore * 1.50f);
             }
 
-            bool isBoxStrike = !isPrematureLongShotSuppressed && canShoot && distToGoal <= 18.2f && MathF.Abs(carrier.Position.Y) < 16.5f && facingGoal > -0.25f && blockers <= 3
+            bool isBoxStrike = !isPrematureLongShotSuppressed && !canAdvanceCloserInBox && canShoot && distToGoal <= 18.2f && MathF.Abs(carrier.Position.Y) < 16.5f && facingGoal > -0.25f && blockers <= 3
                 && ((distToGoal <= 13.5f && shotScore > 0.035f && (shotScore >= passScore * 0.38f || !hasPass))
                     || (shotScore >= 0.08f && (shotScore >= passScore * 0.44f || distToGoal < 17.5f || !hasPass)))
                 && ((MathF.Abs(carrier.Position.Y) <= 14.0f) || shotScore >= (crossOption?.Score ?? 0f) * 0.42f);
-            bool isUrgentBoxSnap = canShoot && facingGoal > -0.10f
+            bool isUrgentBoxSnap = canShoot && !canAdvanceCloserInBox && facingGoal > -0.10f
                 && ((!isPrematureLongShotSuppressed && distToGoal <= 19.0f && (closestPresserDist <= 4.5f || minClosingTime < 0.90f) && blockers <= 3 && shotScore > 0.04f)
                     || (distToGoal <= 18.8f && closestPresserDist <= 3.6f && MathF.Abs(carrier.Position.Y) <= 13.5f && blockers <= 2 && shotScore >= 0.09f)
                     || (!isPrematureLongShotSuppressed && distToGoal <= 21.0f && isDefenderClosingInFront && !hasOpenGrassAhead && blockers <= 2 && shotScore > 0.04f))
                 && ((MathF.Abs(carrier.Position.Y) <= 14.5f) || shotScore >= (crossOption?.Score ?? 0f) * 0.40f);
-            bool isShotSuperior = !isPrematureLongShotSuppressed && canShoot && facingGoal > -0.05f && blockers <= 2
+            bool isShotSuperior = !isPrematureLongShotSuppressed && !canAdvanceCloserInBox && canShoot && facingGoal > -0.05f && blockers <= 2
                 && ((distToGoal <= 16.8f && shotScore >= 0.08f && shotScore >= passScore * 0.40f)
                     || (distToGoal <= 19.8f && !hasOpenGrassAhead && shotScore >= 0.12f && shotScore >= passScore * 0.50f))
                 && shotScore >= (crossOption?.Score ?? 0f) * 0.40f;
-            bool isEdgeOfBoxStrike = !isPrematureLongShotSuppressed && canShoot && !hasOpenGrassAhead && distToGoal <= maxShootingRange
+            bool isEdgeOfBoxStrike = !isPrematureLongShotSuppressed && !canAdvanceCloserInBox && canShoot && !hasOpenGrassAhead && distToGoal <= maxShootingRange
                 && MathF.Abs(carrier.Position.Y) <= 15.0f && facingGoal > 0.15f
                 && ((distToGoal <= 20.5f && blockers <= 2 && (!hasPass || passScore < 0.72f) && shotScore >= 0.11f && carrier.Attributes.LongShots >= 62f)
                     || (distToGoal > 20.5f && distToGoal <= 23.5f && blockers <= 1 && (!hasPass || passScore < 0.56f) && shotScore >= 0.22f && carrier.Attributes.LongShots >= 72f)
@@ -1076,7 +1207,7 @@ namespace Futgol.Engine.AI
             // Shoot from edge of box instead of backward recycle or dead-end shielding when forward lanes are shut
             bool onlyBackwardOrWeakOutlet = !hasPass || passScore < 0.38f
                 || (shotScore >= 0.14f && blockers <= 2 && bestPass.TargetPosition.X * attackDir < carrier.Position.X * attackDir - 3.0f);
-            bool noOutletBoxSnapshot = canShoot && distToGoal <= 22.2f && MathF.Abs(carrier.Position.Y) <= 14.5f
+            bool noOutletBoxSnapshot = canShoot && !canAdvanceCloserInBox && distToGoal <= 22.2f && MathF.Abs(carrier.Position.Y) <= 14.5f
                 && facingGoal > 0.16f && blockers <= 3
                 && onlyBackwardOrWeakOutlet
                 && (closestPresserDist <= 3.6f || !hasOpenGrassAhead);
@@ -1095,6 +1226,20 @@ namespace Futgol.Engine.AI
                     isUrgentBoxSnap = false;
                     noOutletBoxSnapshot = false;
                 }
+            }
+
+            if (shouldSquareForHigherXg && bestXgPass.TargetPlayer != null)
+            {
+                return new DecisionResult
+                {
+                    Action = bestXgPass.IsThroughBall ? ActionType.ThroughBall : ActionType.Pass,
+                    Score = MathF.Max(0.90f, bestXgPass.Score),
+                    TargetPosition = bestXgPass.TargetPosition,
+                    TargetPlayer = bestXgPass.TargetPlayer,
+                    Power = MathF.Max(11.0f, MathF.Min(23.0f, bestXgPass.PassSpeed)),
+                    Height = bestXgPass.PassHeight,
+                    Reasoning = $"Higher-xG square pass to #{bestXgPass.TargetPlayer.Number} {bestXgPass.TargetPlayer.Name} (Pass xG: {bestPassExpectedGoals:F2} > Shot xG: {trueCarrierXg:F2})"
+                };
             }
 
             if (isClinicalBoxFinish || isTapIn || isShotSuperior || isBoxStrike || isUrgentBoxSnap || isEdgeOfBoxStrike || noOutletBoxSnapshot)
@@ -1116,8 +1261,8 @@ namespace Futgol.Engine.AI
                 };
             }
 
-            // Domain 3: Drive into penalty box when long shot is suppressed AND grass ahead is open without immediate close presser
-            if (isPrematureLongShotSuppressed && hasOpenGrassAhead && closestPresserDist > 3.2f && distToGoal <= 34.0f)
+            // Domain 3: Drive closer into central box (9-11m) when outer box or approach grass is open without close presser
+            if ((isPrematureLongShotSuppressed && hasOpenGrassAhead && closestPresserDist > 3.2f && distToGoal <= 34.0f) || canAdvanceCloserInBox)
             {
                 // Passing priority: release to better-placed central/box teammate or infield cutback rather than dribbling into byline trap
                 bool isInfieldBoxLayoff = bestPass.Score > 0.54f
@@ -1140,8 +1285,8 @@ namespace Futgol.Engine.AI
                 }
 
                 Vector2D boxTarget = new Vector2D(
-                    oppGoal.X - attackDir * 11.0f, // Targeting the penalty spot (11m out)
-                    MathUtils.Clamp(carrier.Position.Y * 0.65f, -6.0f, 6.0f)
+                    oppGoal.X - attackDir * 10.0f, // Advance inside 10m closer to keeper / juke range
+                    MathUtils.Clamp(carrier.Position.Y * 0.55f, -5.5f, 5.5f)
                 );
                 return new DecisionResult
                 {
@@ -1149,7 +1294,7 @@ namespace Futgol.Engine.AI
                     Score = 0.88f,
                     TargetPosition = boxTarget,
                     Power = carrier.Attributes.GetMaxSprintSpeed() * 0.95f,
-                    Reasoning = "Attacker box penetration: driving into golden corridor (penalty spot)"
+                    Reasoning = "Attacker box penetration: driving past 18-yard line closer to goalkeeper"
                 };
             }
 
@@ -1257,7 +1402,11 @@ namespace Futgol.Engine.AI
             }
             bool isAcuteLowXgRelease = distToGoal <= 23.0f && (carrier.Position.X * attackDir >= 32.0f)
                 && isTightOrWideAngle && isLowXgHardAngle && hasPass && bestPass.IsLaneClear && bestPass.Score >= 0.30f;
-            if (isAcuteLowXgRelease)
+            bool canCutInsideCleanly = bestDribbleDir.Y * (-MathF.Sign(carrier.Position.Y)) > 0.22f
+                && bestDribbleSpace >= 4.8f && closestFrontPresserDist > 3.6f && carrier.Position.X * attackDir < 43.0f;
+            bool flankNoCrossRecycle = isFlankWithNoBoxCross && !canCutInsideCleanly && hasPass && bestPass.IsLaneClear && bestPass.Score >= 0.30f
+                && (closestPresserDist <= 5.5f || carrier.Position.X * attackDir >= 36.5f || carrier.CarrierHoldTime >= 0.35f);
+            if (isAcuteLowXgRelease || flankNoCrossRecycle)
             {
                 shouldPass = true;
                 isPassConfidenceMet = true;
@@ -1347,8 +1496,14 @@ namespace Futgol.Engine.AI
             bool isEarlyScanningPhase = (distToGoal >= 42.0f && carrier.CarrierHoldTime < scanThreshold && closestPresserDist > 3.8f && minClosingTime > 0.80f && !isPenetrativeThroughBall && !isKickoffPass && !isUnderTacklePressure);
 
             bool wantsToSoloDribble = hasSoloMentality && (egoDribbleScore > passScore * 0.95f);
-            bool mustEmergencyPass = (closestPresserDist < 1.0f && minClosingTime < 0.30f && hasPass && bestPass.IsLaneClear && bestPass.Score >= 0.28f);
-            bool shouldExecutePass = hasPass && shouldPass && bestPass.IsLaneClear && bestPass.Score >= 0.28f && !isEarlyScanningPhase && (!wantsToSoloDribble || mustEmergencyPass || isKickoffPass || isAcuteLowXgRelease);
+            bool nearBoundaryRecycle = (absCarrierY >= 31.2f || absCarrierX >= 49.5f
+                || flankNoCrossRecycle
+                || (carrier.Position.X * attackDir >= 32.0f && crossOption != null && crossOption.Score <= 0.54f && !hasOpenGrassAhead));
+            bool mustEmergencyPass = ((closestFrontPresserDist <= 3.2f && !canBurstCut)
+                || (!hasOpenGrassAhead && closestPresserDist <= 3.2f && !canBurstCut)
+                || (closestPresserDist < 1.0f && minClosingTime < 0.30f))
+                && hasPass && bestPass.IsLaneClear && bestPass.Score >= 0.32f;
+            bool shouldExecutePass = hasPass && (shouldPass || (nearBoundaryRecycle && bestPass.Score >= 0.30f)) && bestPass.IsLaneClear && bestPass.Score >= 0.28f && !isEarlyScanningPhase && (!wantsToSoloDribble || nearBoundaryRecycle || mustEmergencyPass || isKickoffPass || isAcuteLowXgRelease);
 
             if (isUnderTacklePressure && (!hasPass || bestPass.Score < 0.28f || !bestPass.IsLaneClear))
             {
@@ -1395,7 +1550,7 @@ namespace Futgol.Engine.AI
                 }
             }
 
-            if (shouldExecutePass && (passScore >= egoDribbleScore * 0.78f || isUnderTacklePressure || isKickoffPass || !hasOpenGrassAhead || isAcuteLowXgRelease))
+            if (shouldExecutePass && (passScore >= egoDribbleScore * 0.78f || isUnderTacklePressure || isKickoffPass || !hasOpenGrassAhead || isAcuteLowXgRelease || flankNoCrossRecycle || mustEmergencyPass))
             {
                 float passError = (100f - carrier.Attributes.ShortPassing) / 99f * 0.20f;
                 if (isPanicking) passError *= 2.5f;
@@ -1470,12 +1625,18 @@ namespace Futgol.Engine.AI
                 driveTarget = carrier.Position + toGoal * 4.5f;
             }
 
+            float driveSafeMargin = hasCloseBoundaryThreat ? 1.8f : 2.6f;
+            if (MathF.Abs(carrier.Position.Y) >= 29.8f || MathF.Abs(carrier.Position.X) >= 48.2f)
+            {
+                dribbleSpeed = MathF.Min(dribbleSpeed, carrier.Attributes.GetMaxSprintSpeed() * 0.72f);
+            }
+
             carrier.IsShielding = false;
             return new DecisionResult
             {
                 Action = ActionType.Dribble,
                 Score = MathF.Max(0.70f, egoDribbleScore),
-                TargetPosition = PitchDimensions.ClampToPitch(driveTarget, 1.5f),
+                TargetPosition = PitchDimensions.ClampToPitch(driveTarget, driveSafeMargin),
                 Power = dribbleSpeed,
                 Reasoning = isBoxEntryDrive ? "Penetrating into 18-yard box towards goalmouth" : "Driving forward with ball into open space"
             };
@@ -1654,6 +1815,65 @@ namespace Futgol.Engine.AI
         public static float CalculateClinicalBoxShotScore(Player carrier, float distToGoal, float facingGoal, float expectedGoals)
         {
             return MathF.Max(0.85f, expectedGoals * 3.4f * MathF.Max(0.3f, facingGoal) * 1.50f);
+        }
+
+        private static float EstimateShotExpectedGoals(Player shooter, Vector2D shootPos, Team oppTeam, Vector2D oppGoal, int attackDir, out float angleSpan, out int blockers)
+        {
+            float distToGoal = shootPos.DistanceTo(oppGoal);
+            Vector2D post1 = oppGoal + new Vector2D(0f, -PitchDimensions.GoalHalfWidth);
+            Vector2D post2 = oppGoal + new Vector2D(0f, PitchDimensions.GoalHalfWidth);
+
+            Vector2D v1 = (post1 - shootPos).Normalized();
+            Vector2D v2 = (post2 - shootPos).Normalized();
+            float dotVal = MathF.Max(-1f, MathF.Min(1f, v1.Dot(v2)));
+            angleSpan = MathF.Acos(dotVal);
+
+            blockers = 0;
+            var opps = oppTeam.Players;
+            int oppCount = opps.Count;
+            for (int i = 0; i < oppCount; i++)
+            {
+                var opp = opps[i];
+                if (opp.IsUnavailable || opp.Role == PlayerRole.GK) continue;
+
+                bool inDirectCone = MathUtils.LineIntersectsCircle(shootPos, oppGoal, opp.Position, 1.6f);
+                float distToOpp = shootPos.DistanceTo(opp.Position);
+                bool isCloseFrontPresser = distToOpp < 2.0f && (opp.Position - shootPos).Dot(oppGoal - shootPos) > 0f;
+                if (inDirectCone || isCloseFrontPresser)
+                {
+                    blockers++;
+                }
+            }
+
+            if (angleSpan <= 0.18f)
+            {
+                return 0.02f;
+            }
+
+            float distDecay = MathF.Exp(-0.125f * MathF.Max(0f, distToGoal - 4.0f));
+            float angleFactor = MathUtils.Clamp(MathF.Pow(angleSpan / 0.52f, 1.15f), 0.05f, 1.0f);
+            float blockerFactor = MathF.Pow(0.78f, blockers);
+
+            float finishing = shooter.Attributes?.Finishing ?? 75f;
+            float xg = distDecay * angleFactor * blockerFactor * (0.15f + (finishing / 99f) * 0.55f);
+
+            var oppGk = oppTeam.Goalkeeper;
+            if (oppGk != null && !oppGk.IsUnavailable)
+            {
+                float gkDistToShooter = oppGk.Position.DistanceTo(shootPos);
+                float gkDistToRay = MathUtils.DistancePointToSegment(oppGk.Position, shootPos, oppGoal, out _);
+                bool gkAhead = (oppGk.Position.X - shootPos.X) * attackDir > -0.2f;
+                if (gkAhead && gkDistToShooter <= 5.0f && gkDistToRay <= 1.35f)
+                {
+                    xg *= MathUtils.Clamp(0.45f + (gkDistToShooter / 5.0f) * 0.45f, 0.45f, 0.90f);
+                }
+                if (oppGk.Position.DistanceTo(oppGoal) > 2.2f && gkDistToRay > 2.2f)
+                {
+                    xg *= 1.35f;
+                }
+            }
+
+            return MathUtils.Clamp(xg, 0.02f, 0.85f);
         }
     }
 }

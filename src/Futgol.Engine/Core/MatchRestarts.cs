@@ -992,11 +992,12 @@ namespace Futgol.Engine.Core
                 var opp = oppTeam.Players[o];
                 if (opp.IsUnavailable || opp.Role == PlayerRole.GK) continue;
                 float distToOwnGoalX = MathF.Abs(opp.Position.X - ownGoalX);
-                if (distToOwnGoalX <= 34.0f) highPressers++;
+                // Genuine box high-press only counts inside ~23m of goal line (mid-block forwards stand ~30-35m out)
+                if (distToOwnGoalX <= 23.0f) highPressers++;
                 if (distToOwnGoalX < nearestOppToOwnGoal) nearestOppToOwnGoal = distToOwnGoalX;
             }
-            float pressRiskPenalty = (highPressers >= 2 || nearestOppToOwnGoal < 30.0f)
-                ? MathUtils.Clamp(1.0f - (highPressers * 0.14f) - MathF.Max(0f, 32.0f - nearestOppToOwnGoal) * 0.015f, 0.30f, 0.68f)
+            float pressRiskPenalty = (highPressers >= 2 || nearestOppToOwnGoal < 20.5f)
+                ? MathUtils.Clamp(1.0f - (highPressers * 0.16f) - MathF.Max(0f, 22.0f - nearestOppToOwnGoal) * 0.020f, 0.24f, 0.65f)
                 : 1.0f;
 
             for (int t = 0; t < awardTeam.Players.Count; t++)
@@ -1008,11 +1009,13 @@ namespace Futgol.Engine.Core
                 if (dist < 4.5f || dist >= 80.0f) continue;
 
                 float markerDist = 999f;
+                int oppNearTarget = 0;
                 for (int o = 0; o < oppTeam.Players.Count; o++)
                 {
                     if (oppTeam.Players[o].IsUnavailable) continue;
                     float md = oppTeam.Players[o].Position.DistanceTo(tm.Position);
                     if (md < markerDist) markerDist = md;
+                    if (md <= 6.5f) oppNearTarget++;
                 }
 
                 bool laneClear = true;
@@ -1026,13 +1029,14 @@ namespace Futgol.Engine.Core
                     }
                 }
 
-                // Short build-up option: high retention probability, modest territorial reward, penalized under high press
-                if (dist <= 30.0f && laneClear && markerDist >= 4.2f)
+                // Short build-up option: high retention when unmarked in open corridor; risky only when box is genuinely high-pressed
+                float reqShortMarker = (highPressers >= 2) ? 4.5f : 3.8f;
+                if (dist <= 30.0f && laneClear && markerDist >= reqShortMarker)
                 {
-                    float retentionProb = MathUtils.Clamp(0.76f + (markerDist - 4.2f) * 0.028f + (taker.Attributes.ShortPassing / 99f) * 0.06f, 0.76f, 0.94f);
-                    float territoryValue = MathUtils.Clamp(0.36f + (dist / 30.0f) * 0.18f, 0.36f, 0.54f);
-                    float roleBonus = (tm.Role == PlayerRole.CB || tm.Role == PlayerRole.LB || tm.Role == PlayerRole.RB || tm.Role == PlayerRole.DM) ? 1.08f : 1.0f;
-                    float styleMod = prefersShortPlay ? 1.18f : (prefersLongDirect ? 0.84f : 1.0f);
+                    float retentionProb = MathUtils.Clamp(0.78f + (markerDist - 3.8f) * 0.025f + (taker.Attributes.ShortPassing / 99f) * 0.06f, 0.78f, 0.95f);
+                    float territoryValue = MathUtils.Clamp(0.48f + (dist / 30.0f) * 0.18f, 0.48f, 0.66f);
+                    float roleBonus = (tm.Role == PlayerRole.CB || tm.Role == PlayerRole.LB || tm.Role == PlayerRole.RB || tm.Role == PlayerRole.DM) ? 1.06f : 1.0f;
+                    float styleMod = prefersShortPlay ? 1.15f : (prefersLongDirect ? 0.85f : 1.0f);
                     float jitter = 1.0f + ((float)Rng.NextDouble() * 0.08f - 0.04f);
                     float ev = retentionProb * (0.55f + 0.45f * territoryValue) * roleBonus * styleMod * pressRiskPenalty * jitter;
 
@@ -1044,19 +1048,20 @@ namespace Futgol.Engine.Core
                     }
                 }
 
-                // Long distribution option: higher risk of duel/turnover, higher territorial reward
+                // Long distribution option: higher territory upside balanced against aerial contest density
                 if (dist > 29.0f && markerDist >= 3.2f)
                 {
                     float aerialEdge = MathUtils.Clamp((tm.Attributes.Heading + tm.Attributes.Strength + tm.Attributes.Jumping) / 297f, 0f, 1f);
-                    float retentionProb = MathUtils.Clamp(0.46f + (markerDist - 3.2f) * 0.032f + aerialEdge * 0.16f, 0.46f, 0.74f);
-                    if (MathF.Abs(tm.Position.Y) > 18.5f) retentionProb *= 0.72f;
-                    float territoryValue = MathUtils.Clamp(0.76f + ((dist - 29.0f) / 50.0f) * 0.24f, 0.76f, 1.0f);
+                    float aerialCrowdMod = (highPressers >= 2) ? 0.92f : ((oppNearTarget >= 2) ? 0.74f : ((oppNearTarget == 1 && markerDist < 5.5f) ? 0.88f : 1.0f));
+                    float retentionProb = MathUtils.Clamp((0.46f + (markerDist - 3.2f) * 0.030f + aerialEdge * 0.15f) * aerialCrowdMod, 0.36f, 0.74f);
+                    if (MathF.Abs(tm.Position.Y) > 18.5f) retentionProb *= 0.75f;
+                    float territoryValue = MathUtils.Clamp(0.70f + ((dist - 29.0f) / 50.0f) * 0.20f, 0.70f, 0.90f);
                     float roleBonus = ((tm.Role == PlayerRole.ST || tm.Role == PlayerRole.CAM || tm.Role == PlayerRole.CM) && MathF.Abs(tm.Position.Y) <= 16.0f)
-                        ? 1.12f
-                        : ((tm.Role == PlayerRole.LW || tm.Role == PlayerRole.RW) ? 1.05f : 0.95f);
-                    float styleMod = prefersLongDirect ? 1.24f : (prefersShortPlay ? 0.82f : 1.0f);
+                        ? 1.08f
+                        : ((tm.Role == PlayerRole.LW || tm.Role == PlayerRole.RW) ? 1.04f : 0.95f);
+                    float styleMod = prefersLongDirect ? 1.18f : (prefersShortPlay ? 0.82f : 1.0f);
                     float jitter = 1.0f + ((float)Rng.NextDouble() * 0.10f - 0.05f);
-                    float ev = retentionProb * (0.45f + 0.55f * territoryValue) * roleBonus * styleMod * jitter;
+                    float ev = retentionProb * (0.50f + 0.50f * territoryValue) * roleBonus * styleMod * jitter;
 
                     if (ev > bestEv)
                     {
@@ -1398,6 +1403,113 @@ namespace Futgol.Engine.Core
         }
 
         /// <summary>
+        /// Enforces IFAB Law 12 when a goalkeeper handles or carries the ball in hands outside their own 18-yard penalty area:
+        /// awards a Direct Free Kick at the spot of the offence plus Yellow Card (or Direct Red Card on DOGSO).
+        /// </summary>
+        public void HandleGkHandballOutsideBox(Player gk, Vector2D violationSpot)
+        {
+            gk.GkHoldingInHands = false;
+            gk.GkHandsHoldTimer = 0f;
+            gk.GkOutsideBoxHandballPending = false;
+            gk.HasBall = false;
+            if (Ball.Owner == gk) Ball.SetOwner(null);
+            Ball.IntendedReceiver = null;
+            _pendingPasser = null;
+            _pendingReceiver = null;
+            _isShotInFlight = false;
+
+            Team defTeam = (gk.TeamId == 0) ? HomeTeam : AwayTeam;
+            Team oppTeam = (gk.TeamId == 0) ? AwayTeam : HomeTeam;
+            int defGoalSide = -defTeam.AttackDirection;
+            Vector2D defGoalCenter = (defGoalSide < 0) ? PitchDimensions.HomeGoalCenter : PitchDimensions.AwayGoalCenter;
+            Vector2D foulSpot = PitchDimensions.ClampToPitch(violationSpot, 0.5f);
+
+            Clock.RecordDeadTime(20.0f);
+            if (gk.TeamId == 0) Stats.HomeFouls++;
+            else Stats.AwayFouls++;
+            gk.FoulsCommitted++;
+            gk.ActionCooldown = 0.80f;
+            gk.BallControlCooldown = 1.20f;
+
+            // IFAB Law 12 DOGSO check for GK handball outside the penalty area: attacker in danger zone with no covering defender
+            Player? closestAttacker = null;
+            float bestOppDist = 999f;
+            for (int i = 0; i < oppTeam.Players.Count; i++)
+            {
+                var opp = oppTeam.Players[i];
+                if (opp.IsUnavailable || opp.Role == PlayerRole.GK) continue;
+                float d = opp.Position.DistanceTo(foulSpot);
+                if (d < bestOppDist)
+                {
+                    bestOppDist = d;
+                    closestAttacker = opp;
+                }
+            }
+
+            int coveringDefenders = 0;
+            float spotGoalDist = foulSpot.DistanceTo(defGoalCenter);
+            for (int i = 0; i < defTeam.Players.Count; i++)
+            {
+                var def = defTeam.Players[i];
+                if (def == gk || def.IsUnavailable) continue;
+                float dGoal = def.Position.DistanceTo(defGoalCenter);
+                float dCorridor = MathUtils.DistancePointToSegment(def.Position, foulSpot, defGoalCenter, out _);
+                if (dGoal <= spotGoalDist + 1.5f && dCorridor <= 6.5f)
+                {
+                    coveringDefenders++;
+                }
+            }
+
+            bool isDogsoHandball = (closestAttacker != null && bestOppDist <= 10.5f && spotGoalDist <= 34.0f && coveringDefenders == 0);
+            DisciplinaryCardType sanction = isDogsoHandball
+                ? DisciplinaryCardType.DirectRedCard
+                : (gk.YellowCards >= 1 ? DisciplinaryCardType.SecondYellowRedCard : DisciplinaryCardType.YellowCard);
+            string cardReason = isDogsoHandball
+                ? "DOGSO (GK handling outside penalty area)"
+                : "GK handling/carrying ball outside penalty area";
+
+            string cardText;
+            if (sanction == DisciplinaryCardType.DirectRedCard)
+            {
+                gk.RedCards++;
+                if (gk.TeamId == 0) Stats.HomeRedCards++;
+                else Stats.AwayRedCards++;
+                cardText = $" [RED CARD: {cardReason}]";
+                Log.Add(new MatchEvent(Clock.ElapsedSeconds, MatchEventType.RedCard, gk.TeamId,
+                    $"DIRECT RED CARD! #{gk.Number} {gk.Name} sent off ({cardReason})", foulSpot, gk, closestAttacker));
+                SendPlayerOff(gk);
+            }
+            else if (sanction == DisciplinaryCardType.SecondYellowRedCard)
+            {
+                gk.YellowCards++;
+                gk.RedCards++;
+                if (gk.TeamId == 0) { Stats.HomeYellowCards++; Stats.HomeRedCards++; }
+                else { Stats.AwayYellowCards++; Stats.AwayRedCards++; }
+                cardText = $" [2ND YELLOW -> RED CARD: {cardReason}]";
+                Log.Add(new MatchEvent(Clock.ElapsedSeconds, MatchEventType.YellowCard, gk.TeamId,
+                    $"SECOND YELLOW CARD! #{gk.Number} {gk.Name} cautioned ({cardReason})", foulSpot, gk, closestAttacker));
+                Log.Add(new MatchEvent(Clock.ElapsedSeconds, MatchEventType.RedCard, gk.TeamId,
+                    $"RED CARD (2nd Yellow)! #{gk.Number} {gk.Name} sent off ({cardReason})", foulSpot, gk, closestAttacker));
+                SendPlayerOff(gk);
+            }
+            else
+            {
+                gk.YellowCards++;
+                if (gk.TeamId == 0) Stats.HomeYellowCards++;
+                else Stats.AwayYellowCards++;
+                cardText = $" [YELLOW CARD: {cardReason}]";
+                Log.Add(new MatchEvent(Clock.ElapsedSeconds, MatchEventType.YellowCard, gk.TeamId,
+                    $"YELLOW CARD! #{gk.Number} {gk.Name} cautioned ({cardReason})", foulSpot, gk, closestAttacker));
+            }
+
+            Log.Add(new MatchEvent(Clock.ElapsedSeconds, MatchEventType.FoulCommitted, gk.TeamId,
+                $"HANDBALL OUTSIDE BOX! GK #{gk.Number} {gk.Name} handled outside the 18-yard area ({foulSpot.X:F1}m, {foulSpot.Y:F1}m){cardText} -> DIRECT FREE KICK!",
+                foulSpot, gk, closestAttacker));
+
+            HandleSetPieceRestart(foulSpot, oppTeam.TeamId, "FREE_KICK");
+        }
+
+        /// <summary>
         /// Evaluates contact trauma probability from a tackle foul based on collision severity and victim fatigue.
         /// Sanction (YC/RC) remains strictly determined by IFAB Law 12 contact criteria already evaluated.
         /// </summary>
@@ -1707,10 +1819,12 @@ namespace Futgol.Engine.Core
 
             if (restartType == MatchEventType.GoalKick)
             {
-                Player? gk = awardTeam.Goalkeeper;
                 Vector2D goalKickSpot = (awardTeam.AttackDirection > 0)
                     ? new Vector2D(-PitchDimensions.HalfLength + 5.5f, (restartPos.Y >= 0 ? 5.0f : -5.0f))
                     : new Vector2D(PitchDimensions.HalfLength - 5.5f, (restartPos.Y >= 0 ? 5.0f : -5.0f));
+                Player? gk = (awardTeam.Goalkeeper != null && !awardTeam.Goalkeeper.IsUnavailable)
+                    ? awardTeam.Goalkeeper
+                    : awardTeam.GetClosestOutfieldPlayer(goalKickSpot);
 
                 Ball.Reset(goalKickSpot);
                 _setPieceTaker = gk;

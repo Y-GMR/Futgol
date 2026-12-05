@@ -130,6 +130,7 @@ namespace Futgol.Engine.Entities
         public bool IsShielding { get; set; } = false;
         public float Energy { get; set; } = 100f; // Combined Stamina Indicator (0-100)
         public float BurstStamina { get; set; } = 100f; // Anaerobic Sprint Battery (0-100, drains in 4-6s all-out sprint)
+        public bool IsBurstExhausted { get; set; } = false; // Locks out anaerobic sprinting until BurstStamina recovers >= 15%
         public float MatchStamina { get; set; } = 100f; // 90-Minute Aerobic Endurance (0-100, degrades slowly across 90 min)
         public bool IsSprinting => Velocity.LengthSquared() > 5.8f * 5.8f;
         public float BallControlCooldown { get; set; } = 0f;
@@ -148,6 +149,7 @@ namespace Futgol.Engine.Entities
         public int LastPasserId { get; set; } = -1;
         public bool GkHoldingInHands { get; set; } = false;
         public float GkHandsHoldTimer { get; set; } = 0f;
+        public bool GkOutsideBoxHandballPending { get; set; } = false;
         public bool IsClaimingBoxBall { get; set; } = false;
         public int AttackDirection { get; set; } = 0;
 
@@ -315,6 +317,7 @@ namespace Futgol.Engine.Entities
             MicroScanTimer = 0f;
             MicroScanAngleOffset = 0f;
             BurstStamina = MathF.Min(MatchStamina, BurstStamina + 15f);
+            IsBurstExhausted = false;
             Energy = MathF.Min(BurstStamina, MatchStamina);
             VisualBreakoutLatencyTimer = 0f;
             GkStance = GoalkeeperStance.Mobile;
@@ -323,12 +326,14 @@ namespace Futgol.Engine.Entities
             WallModeDwellTimer = 0f;
             GkHoldingInHands = false;
             GkHandsHoldTimer = 0f;
+            GkOutsideBoxHandballPending = false;
         }
 
         public void ApplyHalfTimeRecovery()
         {
             MatchStamina = MathF.Min(100f, MatchStamina + 18.0f);
             BurstStamina = MatchStamina;
+            IsBurstExhausted = false;
             Energy = MatchStamina;
             BodyBalance = 1.0f;
         }
@@ -352,6 +357,10 @@ namespace Futgol.Engine.Entities
         public float GetEffectiveMaxSpeed()
         {
             float baseMax = Attributes.GetMaxSprintSpeed();
+            if (Role != PlayerRole.GK && (IsBurstExhausted || BurstStamina <= 0.1f))
+            {
+                return MathF.Min(baseMax * 0.62f, 5.45f);
+            }
             if (DribblePace != DribblePaceState.SprintBurst) return baseMax;
             float sprintDribbleMult = 0.945f + ((Attributes.Dribbling * 0.50f + Attributes.BallControl * 0.50f) / 99.0f) * 0.032f;
             if (Attributes.HasPlayStyle(PlayStyle.Rapid)) sprintDribbleMult += 0.015f;
@@ -496,12 +505,17 @@ namespace Futgol.Engine.Entities
             {
                 GkHandsHoldTimer += dt;
                 int ownBoxSide = (AttackDirection != 0) ? -AttackDirection : ((TeamId == 0) ? -1 : 1);
-                bool insideOwnBox = PitchDimensions.IsInsidePenaltyArea(Position, ownBoxSide)
-                    && MathF.Abs(Position.X) >= 36.1f
-                    && MathF.Abs(Position.Y) <= 20.10f;
-                if (GkHandsHoldTimer > 5.8f || !insideOwnBox)
+                bool insidePenaltyArea = PitchDimensions.IsInsidePenaltyArea(Position, ownBoxSide);
+                if (!insidePenaltyArea)
                 {
-                    GkHoldingInHands = false; // drop to feet (enforces IFAB Law 12 6-second rule & penalty area boundary)
+                    // IFAB Law 12: carrying the ball in hands outside the 18-yard box triggers a foul + sanction
+                    GkHoldingInHands = false;
+                    HasBall = false;
+                    GkOutsideBoxHandballPending = true;
+                }
+                else if (GkHandsHoldTimer > 5.8f)
+                {
+                    GkHoldingInHands = false; // drop to feet (enforces IFAB Law 12 6-second rule inside box)
                 }
             }
 
@@ -546,19 +560,25 @@ namespace Futgol.Engine.Entities
                 bool isHighEffortSprint = currentSpeed > exertionSpeedGate
                     || (DribblePace == DribblePaceState.SprintBurst && (currentSpeed > 1.2f || accelLenSq > 1.0f))
                     || (Role != PlayerRole.GK && currentSpeed > 5.20f && accelLenSq > 14.0f && alignDot < 0.15f);
+                bool isRedlineExhaustedChase = (IsBurstExhausted || BurstStamina <= 0.1f)
+                    && (State == PlayerState.ChasingBall || DribblePace == DribblePaceState.SprintBurst)
+                    && (currentSpeed > 2.8f || accelLenSq > 6.0f);
                 float aerobicScale = (matchEnduranceScale > 1.01f) ? (matchEnduranceScale * 3.6f) : 1.0f;
                 float lateMatchPacing = (matchEnduranceScale > 1.01f)
                     ? ((MatchStamina < 42f) ? 0.01f : ((MatchStamina < 50f) ? 0.05f : ((MatchStamina < 60f) ? 0.30f : 1.0f)))
                     : 1.0f;
-                if (isHighEffortSprint) // High-Intensity Sprint & maximal sprint/reversal effort
+                if (isHighEffortSprint || isRedlineExhaustedChase) // High-Intensity Sprint & maximal sprint/reversal effort
                 {
-                    // Burst energy drains over ~8-9s of continuous off-ball max effort (ball-carrying sprint dribble drains faster)
-                    float burstDrain = (11.5f + staminaStatFactor * 6.5f) * relentlessDamping;
-                    if (HasBall && (DribblePace == DribblePaceState.SprintBurst || currentSpeed > maxPossibleSpeed * 0.65f))
+                    if (BurstStamina > 0f)
                     {
-                        burstDrain *= 1.65f;
+                        // Burst energy drains over ~8-9s of continuous off-ball max effort (ball-carrying sprint dribble drains faster)
+                        float burstDrain = (11.5f + staminaStatFactor * 6.5f) * relentlessDamping;
+                        if (HasBall && (DribblePace == DribblePaceState.SprintBurst || currentSpeed > maxPossibleSpeed * 0.65f))
+                        {
+                            burstDrain *= 1.65f;
+                        }
+                        BurstStamina = MathF.Max(0f, BurstStamina - burstDrain * dt);
                     }
-                    BurstStamina = MathF.Max(0f, BurstStamina - burstDrain * dt);
 
                     // High-intensity sprints chip away at the overall MatchStamina cap
                     float matchDrain = (0.16f + staminaStatFactor * 0.21f) * relentlessDamping * matchEnduranceScale * lateMatchPacing;
@@ -582,8 +602,13 @@ namespace Futgol.Engine.Entities
                 {
                     if (currentSpeed < 4.2f && !isOpposingMomentum)
                     {
-                        // Light aerobic jog gently restores PCr/burst reserves at minimal endurance cost
-                        BurstStamina = MathF.Min(MatchStamina, BurstStamina + 3.0f * dt);
+                        // Light aerobic jog restores PCr/burst reserves cleanly
+                        BurstStamina = MathF.Min(MatchStamina, BurstStamina + 6.0f * dt);
+                    }
+                    else if (currentSpeed <= 5.55f && !isOpposingMomentum)
+                    {
+                        // Sub-sprint aerobic striding gently replenishes burst battery instead of trapping exhausted players at 0%
+                        BurstStamina = MathF.Min(MatchStamina, BurstStamina + 2.5f * dt);
                     }
                     else
                     {
@@ -612,7 +637,23 @@ namespace Futgol.Engine.Entities
                 }
 
                 IsLastStepOpposingMomentum = isOpposingMomentum;
-                IsExertingWhileFatigued = (MatchStamina < 60f) && (isHighEffortSprint || isOpposingMomentum);
+                IsExertingWhileFatigued = (MatchStamina < 60f) && (isHighEffortSprint || isOpposingMomentum || isRedlineExhaustedChase);
+            }
+
+            if (Role != PlayerRole.GK)
+            {
+                if (BurstStamina <= 0.1f)
+                {
+                    IsBurstExhausted = true;
+                }
+                else if (IsBurstExhausted && BurstStamina >= 15.0f)
+                {
+                    IsBurstExhausted = false;
+                }
+            }
+            else
+            {
+                IsBurstExhausted = false;
             }
 
             Energy = BurstStamina;
@@ -624,7 +665,10 @@ namespace Futgol.Engine.Entities
             }
 
             // Dynamic fatigue & minor-injury penalty on kinematics
-            float burstMultiplier = (BurstStamina >= 15f) ? 1.0f : (0.70f + 0.30f * (BurstStamina / 15f));
+            bool burstLocked = Role != PlayerRole.GK && (IsBurstExhausted || BurstStamina <= 0.1f);
+            float burstMultiplier = burstLocked
+                ? 0.62f
+                : ((BurstStamina >= 15f) ? 1.0f : (0.82f + 0.18f * (BurstStamina / 15f)));
             float matchMultiplier = 0.78f + 0.22f * (MatchStamina / 100f);
             float injurySpeedFactor = IsMinorInjured ? 0.80f : 1.0f;
             float staminaSpeedMultiplier = burstMultiplier * matchMultiplier * injurySpeedFactor;
@@ -639,9 +683,15 @@ namespace Futgol.Engine.Entities
                     : (0.72f + 0.28f * (BurstStamina / 100f)));
             float maxAcc = Attributes.GetMaxAcceleration() * staminaAccFactor * balanceRecoveryFactor * followThroughPenalty * injurySpeedFactor;
 
-            if (IsSprintLatched || DribblePace == DribblePaceState.SprintBurst || State == PlayerState.ChasingBall)
+            if (burstLocked)
             {
-                maxSpeed = MathF.Max(maxSpeed, maxPossibleSpeed * matchMultiplier * injurySpeedFactor * followThroughPenalty);
+                if (DribblePace == DribblePaceState.SprintBurst)
+                {
+                    DribblePace = DribblePaceState.Cruising;
+                }
+                float exhaustedCap = MathF.Min(5.45f, maxPossibleSpeed * 0.62f) * matchMultiplier * injurySpeedFactor * followThroughPenalty;
+                maxSpeed = MathF.Min(maxSpeed, exhaustedCap);
+                maxAcc *= 0.72f;
             }
 
             if (IsMicroShuffling)
@@ -735,7 +785,7 @@ namespace Futgol.Engine.Entities
                     float maxOrbitStep = (11.0f + orbitSkill * 4.5f) * dt;
                     float step = MathUtils.Clamp(angDiff, -maxOrbitStep, maxOrbitStep);
                     float newAng = curAng + step;
-                    float blendedLen = curLen + (tgtLen - curLen) * MathF.Min(1.0f, 14.0f * dt);
+                    float blendedLen = MathF.Min(curLen + (tgtLen - curLen) * MathF.Min(1.0f, 14.0f * dt), Ball.PhysicalContactRadius - 0.0002f);
                     DribbleTouchOffset = new Vector2D(MathF.Cos(newAng), MathF.Sin(newAng)) * blendedLen;
                 }
             }
